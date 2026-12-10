@@ -64,11 +64,11 @@ B0 single $\rightarrow$ D dual-head (independent assigners/losses, shared backbo
 Keyframe flags recovered by exact coordinate matching against LS exports; per-image loss weight $w = f_k + (1-f_k)\lambda$; data-level variant C2a. \textbf{TODO.}
 
 \section{Experiments}\label{sec:exp}
-Protocol: yolo11s, default hyperparameters, identical budgets; model selection on val only. On that split, B0 reaches 0.377 mAP50 and 0.120 mAP50--95. AP$_{small}$ (area $<32^{2}$) is 0.051. AP@0.5 falls to 0.112 on the scope distal end and 0.006 on the short brush. B1 runs the same recipe as two models and merges their boxes on this split (small-class ids shifted by 3): 0.338 mAP50, 0.119 mAP50--95, and AP$_{small}$ 0.031. Distal-end AP@0.5 is 0.138 and short-brush AP@0.5 is 0.000. B0 has 9.43M parameters; B1 has 18.86M across the two models. \textbf{TODO: 3 页:主表(下)、消融、时序一致性、跨视角分析、定性图。}
+Protocol: yolo11s, default hyperparameters, identical budgets; model selection on val only. On that split, B0 reaches 0.377 mAP50 and 0.120 mAP50--95. AP$_{small}$ (area $<32^{2}$) is 0.051. AP@0.5 falls to 0.112 on the scope distal end and 0.006 on the short brush. B1 runs the same recipe as two models and merges their boxes on this split (small-class ids shifted by 3): 0.338 mAP50, 0.119 mAP50--95, and AP$_{small}$ 0.031. Distal-end AP@0.5 is 0.138 and short-brush AP@0.5 is 0.000. B0 has 9.43M parameters; B1 has 18.86M across the two models. E3 keeps those B0 weights and slices each of the 5173 val frames into 320-pixel tiles with overlap 0.25. On the tiled-eval script the full-frame arm scores 0.342 mAP50, 0.113 mAP50--95, AP$_{small}$ 0.054, and 125 FPS; tiling scores 0.198, 0.068, 0.034, and 23 FPS. Distal-end AP@0.5 moves from 0.084 to 0.052 and short-brush AP@0.5 from 0.025 to 0.011. The B0 row in the table is \texttt{model.val()}; the E3 row is the tiled arm of that script. \textbf{TODO: 3 页:主表(下)、消融、时序一致性、跨视角分析、定性图。}
 
 \begin{table*}[t]
 \centering\small
-\caption{Validation results. Per-class columns are AP@0.5. AP$_{small}$ is COCO AP at IoU 0.50:0.95 for boxes with area $<32^{2}$. FPS is inference-only on an RTX 4090. Params is the parameter count in millions. The B1 entry adds both models.}
+\caption{Validation results. Per-class columns are AP@0.5. AP$_{small}$ is COCO AP at IoU 0.50:0.95 for boxes with area $<32^{2}$. FPS is inference-only on an RTX 4090. Params is the parameter count in millions. The B1 entry adds both models. The E3 row is 320-pixel tiled inference; the matched full-frame scores on the same script are 0.342 mAP50, 0.113 mAP, 0.054 AP$_{small}$, and 125 FPS.}
 \begin{tabular}{lcccccc|ccccc}
 \toprule
 Exp & mAP50 & mAP & AP$_{small}$ & hand & ctrl & mid & syr & distal & brush & FPS & Params \\
@@ -79,7 +79,7 @@ D dual-head & . & . & . & . & . & . & . & . & . & . & . \\
 E1 +P2 & . & . & . & . & . & . & . & . & . & . & . \\
 E2 960 & . & . & . & . & . & . & . & . & . & . & . \\
 E12 P2+960 & . & . & . & . & . & . & . & . & . & . & . \\
-E3 tiled & . & . & . & . & . & . & . & . & . & . & . \\
+E3 tiled & 0.198 & 0.068 & 0.034 & 0.521 & 0.271 & 0.245 & 0.086 & 0.052 & 0.011 & 23 & 9.43 \\
 C2a filt & . & . & . & . & . & . & . & . & . & . & . \\
 C2b weighted & . & . & . & . & . & . & . & . & . & . & . \\
 \bottomrule

@@ -7,10 +7,11 @@
 用法(pipeline/ 下,卡上跑):
     python 05_tiled_eval.py runs/B0/weights/best.pt unified_6cls \
         --tile 640 --overlap 0.25 --split val --limit 1000
-输出:runs/tiled_eval/<exp>/report.md(逐类 AP@0.5 对比表)
+输出:runs/tiled_eval/<exp>/report.md
 
-AP 实现为 IoU 0.5 的逐类 PR-AP(与 ultralytics 口径略有差异,仅用于
-整图 vs 切片的同尺对比,论文主表仍以 02_validate 为准)。
+主流程:conf=0.001,用 Ultralytics 的 mAP50 / mAP50-95 / 逐类 AP@0.5,
+AP_small 为 COCO area<32²。ap_per_class / load_gt / nms / iou 仍是原来的
+辅助函数,09_viewpoint_stats.py 与 10_roi_rescue.py 继续用它们。
 """
 import argparse
 from collections import defaultdict
@@ -63,33 +64,48 @@ def load_gt(img_path):
     return out
 
 
-def predict_full(model, img, imgsz):
-    r = model.predict(str(img), imgsz=imgsz, verbose=False)[0]
-    return [(float(b.xyxy[0][0]), float(b.xyxy[0][1]), float(b.xyxy[0][2]),
-             float(b.xyxy[0][3]), float(b.conf), int(b.cls)) for b in r.boxes]
+def predict_full(model, img, imgsz, conf=None, return_time=False):
+    """默认不传 conf,与原先的 predict 行为一致。E3 主流程会传入 0.001。"""
+    kw = {"verbose": False}
+    if conf is not None:
+        kw.update(conf=conf, iou=0.7, max_det=300)
+    r = model.predict(str(img), imgsz=imgsz, **kw)[0]
+    boxes = [(float(b.xyxy[0][0]), float(b.xyxy[0][1]), float(b.xyxy[0][2]),
+              float(b.xyxy[0][3]), float(b.conf), int(b.cls)) for b in r.boxes]
+    if not return_time:
+        return boxes
+    return boxes, float((getattr(r, "speed", None) or {}).get("inference") or 0.0)
 
 
-def predict_tiled(model, img, imgsz, tile, overlap, conf=0.10):
+def predict_tiled(model, img, imgsz, tile, overlap, conf=0.10, nms_thr=0.5,
+                  max_det=None, return_time=False):
     from PIL import Image
     import numpy as np
     im = Image.open(img)
     W, H = im.size
     step = max(1, int(tile * (1 - overlap)))
     dets = []
+    infer_ms = 0.0
     ys = list(range(0, max(1, H - tile + 1), step)) + ([H - tile] if H > tile else [0])
     xs = list(range(0, max(1, W - tile + 1), step)) + ([W - tile] if W > tile else [0])
     for y0 in ys:
         for x0 in xs:
             crop = im.crop((x0, y0, x0 + tile, y0 + tile))
-            rs = model.predict(crop, imgsz=tile, verbose=False, conf=conf)
+            rs = model.predict(crop, imgsz=tile, verbose=False, conf=conf, iou=0.7, max_det=300)
             if not rs:
                 continue
             r = rs[0]
+            infer_ms += float((getattr(r, "speed", None) or {}).get("inference") or 0.0)
             for b in r.boxes:
                 bx1, by1, bx2, by2 = (float(v) for v in b.xyxy[0])
                 dets.append((bx1 + x0, by1 + y0, bx2 + x0, by2 + y0,
                              float(b.conf), int(b.cls)))
-    return nms(dets)
+    kept = nms(dets, nms_thr)
+    if max_det is not None:
+        kept = sorted(kept, key=lambda d: -d[4])[:max_det]
+    if return_time:
+        return kept, infer_ms
+    return kept
 
 
 def ap_per_class(preds_by_img, gts_by_img, iou_thr=0.5):
@@ -138,6 +154,84 @@ def ap_per_class(preds_by_img, gts_by_img, iou_thr=0.5):
     return aps
 
 
+def val_metrics(preds_by_img, gts_by_img):
+    """与 model.val() 相同的 mAP50、mAP50-95、逐类 AP@0.5,外加 COCO AP_small。"""
+    import numpy as np
+    from PIL import Image
+    from ultralytics.utils.metrics import DetMetrics, _match_iou, box_iou
+
+    metrics = DetMetrics({i: n for i, n in enumerate(NAMES)})
+    coco_images, coco_anns, coco_preds = [], [], []
+    ann_id = 1
+    for image_id, img in enumerate(gts_by_img, start=1):
+        gts = gts_by_img[img]
+        preds = sorted(preds_by_img.get(img, []), key=lambda d: -d[4])
+        n_pred = len(preds)
+        if n_pred == 0 or len(gts) == 0:
+            tp = np.zeros((n_pred, 10), dtype=bool)
+        else:
+            import torch
+            gt_xyxy = torch.tensor([[*g[1:]] for g in gts], dtype=torch.float32)
+            pr_xyxy = torch.tensor([p[:4] for p in preds], dtype=torch.float32)
+            iou = box_iou(gt_xyxy, pr_xyxy).numpy()
+            same = np.array([g[0] for g in gts])[:, None] == np.array([p[5] for p in preds])[None, :]
+            tp = _match_iou(iou * same, np.linspace(0.5, 0.95, 10))
+        target_cls = np.array([g[0] for g in gts], dtype=float)
+        metrics.update_stats({
+            "tp": tp,
+            "conf": np.array([p[4] for p in preds], dtype=float),
+            "pred_cls": np.array([p[5] for p in preds], dtype=float),
+            "target_cls": target_cls,
+            "target_img": np.unique(target_cls) if target_cls.size else np.zeros(0),
+            "im_name": str(img),
+        })
+        with Image.open(img) as im:
+            w, h = im.size
+        coco_images.append({"id": image_id, "file_name": img.name, "width": w, "height": h})
+        for c, x1, y1, x2, y2 in gts:
+            bw, bh = x2 - x1, y2 - y1
+            coco_anns.append({
+                "id": ann_id, "image_id": image_id, "category_id": c + 1,
+                "bbox": [x1, y1, bw, bh], "area": bw * bh, "iscrowd": 0,
+            })
+            ann_id += 1
+        for x1, y1, x2, y2, score, c in preds:
+            coco_preds.append({
+                "image_id": image_id, "category_id": int(c) + 1,
+                "bbox": [x1, y1, x2 - x1, y2 - y1], "score": float(score),
+            })
+    metrics.process()
+    ap50 = {n: 0.0 for n in NAMES}
+    for i, cidx in enumerate(list(metrics.box.ap_class_index)):
+        ap50[NAMES[int(cidx)]] = float(metrics.box.ap50[i])
+    return {
+        "map50": float(metrics.box.map50),
+        "map": float(metrics.box.map),
+        "ap50": ap50,
+        "ap_small": _coco_ap_small(coco_images, coco_anns, coco_preds),
+    }
+
+
+def _coco_ap_small(images, annotations, preds):
+    if not annotations or not preds:
+        return None
+    from faster_coco_eval import COCO, COCOeval_faster
+
+    gt = {
+        "images": images, "annotations": annotations,
+        "categories": [{"id": i + 1, "name": n} for i, n in enumerate(NAMES)],
+    }
+    coco = COCO(gt)
+    ev = COCOeval_faster(coco, coco.loadRes(preds), iouType="bbox")
+    ev.evaluate()
+    ev.accumulate()
+    ev.summarize()
+    raw = float(ev.stats_as_dict.get("AP_small", -1))
+    if raw < 0:
+        return None
+    return raw / 100.0 if raw > 1 else raw
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("weights")
@@ -155,28 +249,45 @@ def main():
     print(f"eval {len(imgs)} images ({args.split})")
 
     full_p, tiled_p, gts = {}, {}, {}
+    full_ms = tiled_ms = 0.0
     for i, img in enumerate(imgs):
         gts[img] = load_gt(img)
-        full_p[img] = predict_full(model, img, args.imgsz)
-        tiled_p[img] = predict_tiled(model, img, args.imgsz, args.tile, args.overlap)
+        full_p[img], dt = predict_full(model, img, args.imgsz, conf=0.001, return_time=True)
+        tiled_p[img], dt_t = predict_tiled(
+            model, img, args.imgsz, args.tile, args.overlap,
+            conf=0.001, nms_thr=0.7, max_det=300, return_time=True)
+        full_ms += dt
+        tiled_ms += dt_t
         if (i + 1) % 50 == 0:
             print(f"  {i + 1}/{len(imgs)}")
 
-    ap_full = ap_per_class(full_p, gts)
-    ap_tiled = ap_per_class(tiled_p, gts)
+    scored = {
+        "full": val_metrics(full_p, gts),
+        "tiled": val_metrics(tiled_p, gts),
+    }
+    n = max(1, len(imgs))
+    scored["full"]["fps"] = 1000.0 * n / full_ms if full_ms else None
+    scored["tiled"]["fps"] = 1000.0 * n / tiled_ms if tiled_ms else None
 
     exp = Path(args.weights).parent.parent.name
     out_dir = RUNS / "tiled_eval" / exp
     out_dir.mkdir(parents=True, exist_ok=True)
     lines = [f"# 切片推理对比(E3)· {exp}",
-             f"tile={args.tile} overlap={args.overlap} split={args.split} n={len(imgs)}", "",
-             "| 类别 | 整图 AP50 | 切片 AP50 | Δ |", "|---|---|---|---|"]
+             f"tile={args.tile} overlap={args.overlap} split={args.split} n={len(imgs)}",
+             "conf=0.001,AP 用 Ultralytics 公式;AP_small 为 COCO area<32²;FPS 只计推理。",
+             "",
+             "| 指标 | 整图 | 切片 | Δ |", "|---|---|---|---|"]
+    for key, label, spec in (("map50", "mAP50", ".3f"), ("map", "mAP50-95", ".3f"),
+                             ("ap_small", "AP_small", ".3f"), ("fps", "FPS", ".0f")):
+        f, t = scored["full"].get(key), scored["tiled"].get(key)
+        fv = "—" if f is None else format(f, spec)
+        tv = "—" if t is None else format(t, spec)
+        dv = "—" if f is None or t is None else format(t - f, "+" + spec)
+        lines.append(f"| {label} | {fv} | {tv} | {dv} |")
+    lines += ["", "| 类别 | 整图 AP50 | 切片 AP50 | Δ |", "|---|---|---|---|"]
     for c in NAMES:
-        f, t = ap_full.get(c, 0.0), ap_tiled.get(c, 0.0)
+        f, t = scored["full"]["ap50"][c], scored["tiled"]["ap50"][c]
         lines.append(f"| {c} | {f:.3f} | {t:.3f} | {t - f:+.3f} |")
-    mf = sum(ap_full.values()) / max(1, len(ap_full))
-    mt = sum(ap_tiled.values()) / max(1, len(ap_tiled))
-    lines.append(f"| **mAP50** | **{mf:.3f}** | **{mt:.3f}** | **{mt - mf:+.3f}** |")
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"\nwritten: {out_dir / 'report.md'}")
