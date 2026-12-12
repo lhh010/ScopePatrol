@@ -16,7 +16,7 @@
 |------|------|--------------------|------|
 | B0 | 单模型 6 类基线,默认超参 | `python 01_train.py unified_6cls --exp B0` | ✅ 完成(12-08,PotassiumFl) |
 | B1 | 双模型分组(曦源现状) | `python 01_train.py group1_large --exp B1_large` + `group2_small --exp B1_small` | ✅ 完成(12-08,PotassiumFl,PR#3) |
-| E1 | B0 + P2 检测头 | `python 01_train.py unified_6cls --model models/yolo11s-p2.yaml --exp E1` | 待跑 |
+| E1 | B0 + P2 检测头 | `python 01_train.py unified_6cls --model models/yolo11s-p2.yaml --exp E1` | 训练✅ 权重已存;**验证待补**(GPU 被双卡占,空卡后补 02_validate + 结果推送) |
 | E2 | B0 + 高分辨率 960 | `python 01_train.py unified_6cls --imgsz 960 --exp E2` | 待跑 |
 | E12 | E1+E2 组合 | `python 01_train.py unified_6cls --model models/yolo11s-p2.yaml --imgsz 960 --exp E12` | 待跑 |
 | E4 | B0 + mosaic_off(曦源探针:对 distal_end 有利) | `python 01_train.py unified_6cls --exp E4` + 在 01_train.py 加 mosaic 透传(或直接改 config) | 待跑 |
