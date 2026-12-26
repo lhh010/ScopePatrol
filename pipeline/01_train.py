@@ -47,6 +47,9 @@ def parse_args():
     ap.add_argument("--scale", type=float, default=None, help="尺度抖动上限(A6,默认 0.5,可试 0.9)")
     ap.add_argument("--freeze", type=int, default=None, help="冻结 backbone 前 N 层(C-frz1)")
     ap.add_argument("--lam", type=float, default=None, help="路径 B 的插值帧权重 λ(默认读 config)")
+    ap.add_argument("--fusion", choices=["M0", "M1", "M2"], help="原检测头 / 细节注入 / 空间门控")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--device", default=None)
     return ap.parse_args()
 
@@ -76,6 +79,14 @@ def main():
     if not groups:
         raise SystemExit(f"{DATASETS} 下没有数据集组")
 
+    if args.fusion:
+        if len(groups) != 1 or args.noise_aware or args.model or "," in device:
+            raise SystemExit("--fusion expects one dataset, one device and --weights (no --model/--noise-aware)")
+        if not Path(args.weights).is_file():
+            raise SystemExit(f"Missing pretrained YOLO11s weights: {args.weights}")
+        if not (DATASETS / groups[0] / "data.yaml").is_file():
+            raise SystemExit("Missing data.yaml")
+
     for g in groups:
         data = DATASETS / g / "data.yaml"
         if not data.exists():
@@ -83,18 +94,32 @@ def main():
             continue
         exp = args.exp or g
         model_arg = args.model or tcfg.get("model", "yolo11s.pt")
+        if args.fusion:
+            model_arg = args.weights
+            exp = args.exp or f"{args.fusion}-s{args.seed}"
+            if Path(exp).name != exp or (RUNS / exp).exists():
+                raise SystemExit(f"Specify a fresh --exp name: {exp}")
         print(f"\n=== 训练 {g}  exp={exp}  model={model_arg}  imgsz={tcfg.get('imgsz')}  device={device} ===")
 
         is_yaml = str(model_arg).endswith(".yaml")
         decoupled = is_yaml and "decoupled" in str(model_arg)
 
-        if decoupled or args.noise_aware:
+        if decoupled or args.noise_aware or args.fusion:
             # 自定义 trainer 路径(研究代码,先 smoke test)
-            from utils.dualhead import DecoupledTrainer
-            from utils.noise_aware import NoiseAwareTrainer
-            trainer_cls = DecoupledTrainer if decoupled else NoiseAwareTrainer
+            if args.fusion:
+                from functools import partial
+                from utils.detail_fusion import FusionTrainer
+                trainer_cls = partial(FusionTrainer, args.fusion)
+            elif decoupled:
+                from utils.dualhead import DecoupledTrainer
+                trainer_cls = DecoupledTrainer
+            else:
+                from utils.noise_aware import NoiseAwareTrainer
+                trainer_cls = NoiseAwareTrainer
             trainer = trainer_cls(overrides={
-                "model": str(model_arg) if decoupled else (tcfg.get("model", "yolo11s.pt")),
+                "model": str(model_arg) if decoupled or args.fusion else tcfg.get("model", "yolo11s.pt"),
+                "seed": args.seed,
+                "workers": args.workers,
                 "data": str(data),
                 "epochs": tcfg.get("epochs", 100),
                 "imgsz": tcfg.get("imgsz", 640),
@@ -124,7 +149,7 @@ def main():
                 imgsz=tcfg.get("imgsz", 640),
                 batch=tcfg.get("batch", 16),
                 patience=tcfg.get("patience", 20),
-                device=device,
+                device=device, seed=args.seed, workers=args.workers,
                 project=str(RUNS),
                 name=exp,
                 exist_ok=True,

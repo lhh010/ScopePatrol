@@ -7,6 +7,84 @@
 [task-assignments.md](task-assignments.md)(分工)、
 [innovation-plan.md](innovation-plan.md)(创新点设计)。
 
+## M0 / M1 / M2 单卡实验交接
+
+**先跑三组单轮检查，再跑 seed 0 正式对照。** M0 复现原六类 YOLO11s，M1 在 P3 加入浅层细节，M2 再用 P4 预测空间门控。先比较 M1 与 M0，再比较 M2 与 M1。详见[实验设计和判断标准](post-presentation-experiments.md)。本地仅验证了 CPU 流程，GPU 指标待填。
+
+### 1　准备环境
+
+在干净的仓库根目录、已安装 CUDA 版 PyTorch 的环境下执行。以下各段共用同一个 Bash 会话。单卡示例用 0 号卡，已有调度器分配时遵守分配。数据与原始 `yolo11s.pt` 需另行准备，勿用 B0 的 best.pt 替代。必须保留本仓库 `pipeline/utils`，自定义权重重载依赖它。
+
+```bash
+set -euo pipefail
+git switch dev
+git pull --ff-only origin dev
+git rev-parse HEAD
+cd pipeline
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+python -m pip install -r requirements.txt ultralytics==8.4.230 faster-coco-eval
+python -c 'import torch,ultralytics; assert torch.cuda.is_available(); print(torch.__version__,ultralytics.__version__,torch.cuda.get_device_name(0))'
+test -s yolo11s.pt
+cat ../cleansight-yolo/unified_6cls/data.yaml
+python -m unittest discover -s tests -v
+```
+
+核对 unified_6cls 六类顺序与数据版本，train 23,196 帧、val 5,173 帧。只用 train 和 val。三组用同一环境、同一张卡和同一份权重。以下命令使用默认 patience 20，单卡运行，不加 `--model` 或 `--noise-aware`。
+
+### 2　单轮检查
+
+```bash
+batch=16
+workers=4
+train_group() {
+    local mode=$1 seed=$2 epochs=$3 name=$4
+    python 01_train.py unified_6cls --fusion "$mode" --weights yolo11s.pt \
+        --seed "$seed" --epochs "$epochs" --imgsz 640 --batch "$batch" \
+        --workers "$workers" --device 0 --exp "$name" 2>&1 | tee "$name.train.log"
+}
+validate_group() {
+    local name=$1 gate=${2:-normal} rc=0 out=$1
+    if [[ "$gate" != normal ]]; then out="$name-$gate"; fi
+    python 02_validate.py "$name" --batch 1 --workers "$workers" --gate "$gate" || rc=$?
+    if [[ $rc != 0 && $rc != 2 ]]; then return "$rc"; fi
+    test -s "runs/$out/acceptance_report.md"
+    test -s "runs/${out}_val/predictions.json"
+}
+for mode in M0 M1 M2; do
+    train_group "$mode" 0 1 "$mode-s0-smoke"
+    validate_group "$mode-s0-smoke"
+done
+python 17_check_fusion.py M0-s0-smoke M1-s0-smoke M2-s0-smoke
+```
+
+- `17_check_fusion.py` 按 M0、M1、M2 顺序核对 seed、环境、预训练文件和六类初始参数哈希。再用最多四帧检查 M2 的 α、G 均值、空间方差和干预前后的最大输出差。哈希不一致先停。α 从 0 开始，第一次更新门控梯度可为零。若两份权重都提示无变化，检查有效优化步数、梯度和模型加载，再决定是否开长跑。
+- 本地 CPU 用真实数据子集 24 张训练、8 张验证，160 输入、batch 2，三组各跑一轮。M2 加跑四轮后，best 仍为常数门控，last 的 G 空间方差约 1.31×10⁻⁶，两种干预均改变预测。此检查只说明分支能学习。正式评测统一用 best，不能因 last 更活跃就换权重。
+- 仅 `02_validate.py` 完整生成报告及预测时，退出码 2 可按业务指标未达标记录。其他报错、缺报告、缺预测均先排查。显存不足就三组统一降到 batch 4，使用新编号从 M0 重跑。名称必须未占用，重跑请同步改训练、验证与检查名称，保留旧日志。
+
+### 3　正式实验与干预
+
+```bash
+run_seed() {
+    local seed=$1 mode name
+    for mode in M0 M1 M2; do
+        name="$mode-s$seed"
+        train_group "$mode" "$seed" 100 "$name"
+        validate_group "$name"
+    done
+    python 17_check_fusion.py "M0-s$seed" "M1-s$seed" "M2-s$seed" | tee "check-s$seed.log"
+    validate_group "M2-s$seed" mean
+    validate_group "M2-s$seed" flip
+}
+run_seed 0
+# 核对首组结果和剩余机时，再依次取消注释
+# run_seed 1
+# run_seed 2
+```
+
+mean 把每张图的门控替换为空间均值，flip 水平翻转门控。两者复用同一 M2 best，无需重训。报告分别保存在 `runs/M2-s0-mean/` 与 `runs/M2-s0-flip/`。若 best 的门控几乎恒定，先报告这一事实，不能据此断言空间信息无用。
+
+**交付**　记录提交号、GPU、命令、训练时长和峰值显存。将各组 `args.yaml`、`fusion.json`、`results.csv`、`acceptance_report.md` 和检查结果汇总到[注册表](experiment-registry.md)。按同 seed 报告六类 mAP50、mAP50-95、逐类 AP50、AP_small、参数量和 batch 1 推理耗时，重点看短毛刷、内镜头端和其余四类的变化。保留原始日志、best/last 和 `runs/<编号>_val/predictions.json` 供复核，大文件不进 Git。单种子结果仅作初步观察。
+
 ## 1. 项目一页纸
 
 - 任务:内镜清洗消毒视频的 6 类目标检测(hand / scope_control_body / scope_mid_section / syringe / scope_distal_end / short_brush)

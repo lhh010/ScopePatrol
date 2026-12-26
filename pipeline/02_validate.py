@@ -44,7 +44,11 @@ def _num(value, spec):
     return "—" if value is None else format(value, spec)
 
 
-def evaluate(group, thr, batch=None):
+def result_name(group, gate):
+    return group if gate == "normal" else f"{group}-{gate}"
+
+
+def evaluate(group, thr, batch=None, gate="normal", workers=None):
     """跑 val,返回 (metrics_dict, per_class_list, passed, reasons)。"""
     from ultralytics import YOLO
 
@@ -56,6 +60,11 @@ def evaluate(group, thr, batch=None):
         return None, None, None, [f"缺 data.yaml {data}"]
 
     model = YOLO(str(weight))
+    if gate != "normal":
+        fusion = getattr(model.model.model[-1], "fusion", None)
+        if fusion is None or fusion.gate is None:
+            raise ValueError("--gate mean/flip requires an M2 checkpoint")
+        fusion.intervention = gate
     n_params = int(sum(p.numel() for p in model.model.parameters()))
     validator = None
 
@@ -67,9 +76,11 @@ def evaluate(group, thr, batch=None):
         return validator
 
     batch_args = {} if batch is None else {"batch": batch}
+    if workers is not None:
+        batch_args["workers"] = workers
     m = model.val(validator=capture_validator if find_spec("faster_coco_eval") else None,
                   data=str(data), split="val", save_json=True, verbose=False,
-                  project=str(RUNS), name=f"{group}_val", exist_ok=True, **batch_args)
+                  project=str(RUNS), name=f"{result_name(group, gate)}_val", exist_ok=True, **batch_args)
     names = model.names
     box = m.box
     ap_small, fps = scale_and_speed(m)
@@ -143,7 +154,11 @@ def main():
     parser = argparse.ArgumentParser(description="验证训练产出的 best.pt")
     parser.add_argument("groups", nargs="*", help="实验目录名称")
     parser.add_argument("--batch", type=int, help="只覆盖验证的批量大小")
+    parser.add_argument("--gate", choices=["normal", "mean", "flip"], default="normal")
+    parser.add_argument("--workers", type=int)
     args = parser.parse_args()
+    if args.gate != "normal" and not args.groups:
+        parser.error("--gate requires an explicit M2 run")
     if args.batch is not None and args.batch < 1:
         parser.error("--batch 必须是正整数")
 
@@ -162,7 +177,7 @@ def main():
     any_error = any_fail = False
     for g in groups:
         print(f"\n=== 验证 {g} ===")
-        overall, per_class, passed, reasons = evaluate(g, thr, batch=args.batch)
+        overall, per_class, passed, reasons = evaluate(g, thr, batch=args.batch, gate=args.gate, workers=args.workers)
         if overall is None:
             print(f"  [skip] {'; '.join(reasons)}")
             any_error = True
@@ -175,7 +190,7 @@ def main():
         for pc in per_class:
             print(f"    {pc['name']:22s} P={pc['precision']:.3f} R={pc['recall']:.3f} "
                   f"mAP50={pc['map50']:.3f}")
-        report = write_report(g, overall, per_class, passed, reasons, thr)
+        report = write_report(result_name(g, args.gate), overall, per_class, passed, reasons, thr)
         print(f"  结论: {'PASS ✅' if passed else 'FAIL ❌'}   报告: {report}")
         if not passed:
             any_fail = True

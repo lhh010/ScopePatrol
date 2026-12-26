@@ -28,6 +28,7 @@ pipeline/runs/**
 !pipeline/runs/**/
 !pipeline/runs/**/results.csv
 !pipeline/runs/**/args.yaml
+!pipeline/runs/**/fusion.json
 !pipeline/runs/**/*.md
 pipeline/runs/**/*.jpg
 pipeline/runs/**/*.jpeg
