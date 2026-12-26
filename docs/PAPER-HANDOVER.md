@@ -1,5 +1,7 @@
 # 论文交接(2026-12-19 → 论文组员)
 
+> **12/23 汇报后更新**　[方法设计、B0 候选诊断与消融排期](post-presentation-experiments.md)。优先完成 M0/M1/M2 对照。 方法章节先写已有证据。新模块完成训练和验证后再写结果，不能把候选覆盖率写成召回率。
+
 > 论文后续由组员负责。本文档说明:现在是什么状态、数据从哪来、哪些地方已知需改、提交前清单。
 > 配套:[HANDOVER.md](HANDOVER.md)(项目总览)、[experiment-registry.md](experiment-registry.md)(所有实验数字的唯一来源)。
 

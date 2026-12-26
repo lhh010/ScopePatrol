@@ -1,4 +1,6 @@
-# ScopePatrol 实验交接（2026-12-20 更新）
+# ScopePatrol 实验交接（12/23 汇报后更新）
+
+> **12/23 汇报后更新**　[方法设计、B0 候选诊断与消融排期](post-presentation-experiments.md)。优先完成 M0/M1/M2 对照。
 
 > 新接手的组员从这份文档开始。配套:[TODO.md](../TODO.md)(任务池)、
 [experiment-registry.md](experiment-registry.md)(实验编号与命令)、
@@ -147,9 +149,9 @@ E5 救援实验的裁片数据(`runs/E5_rescue/crops/`)同在本机不入 git,�
 
 复现时从 `pipeline/` 运行 `python 16_e5_smallwin.py 300`，需要 `runs/E5_rescue/model.pt` 和 `runs/B0/weights/best.pt`。先备份同名输出。32/8、48/8 和多尺度检测仍待验证，需扩展网格和 GPU 筛选条件，并分批处理窗口。
 
-## 7.2 汇报前交接与 GPU 优先级
+## 7.2 汇报前实验记录与复现
 
-**周三 12 月 23 日上午汇报，周二 12 月 22 日晚前收齐结果。** 优先复用已有预测，暂不重复已完成的训练或小窗对照。
+汇报已结束。以下记录保留用于复现，新增任务以文首计划为准。
 
 ### P0　B0-b4-s0 与 E1 的同批量诊断（已完成）
 
@@ -190,7 +192,7 @@ python 06_visualize.py runs/B0-b4-s0_val/predictions.json unified_6cls --split v
 | C2b | [单轮检查](../pipeline/runs/C2b-smoke/smoke_check.md)通过，23,196 张有框图片均匹配标记，λ=0.5 时有 22,276 张被降权 | Mosaic 沿用首图权重。正式对照需统一拼图策略、初始化和训练预算，先比较 λ=1 与 0.5 |
 | E5 | 见 §7.1，64 像素两组已完成 GPU 抽样对照 | 有额外机时再测 32/8 头端和 48/8，优先核对小批量耗时，避免全量密扫占用汇报前机时 |
 
-**汇报后 GPU 顺序。** 先给 640 与 960 两组 P2 对照补配对种子 1、2，报告逐类均值和标准差。训练入口需先透传 seed 并核对 args.yaml。其次做 C2b 正式对照，再按资源做下表扩展。
+**汇报后 GPU 顺序**　先做 M0/M1/M2 及配对复验，再考虑 P2 多种子与 C2b。下表为备选。
 
 ### 其余实验的实施细节
 
