@@ -122,21 +122,23 @@ def fig_dataset():
     for img in imgs:
         gts = load(img)
         for c in {g[0] for g in gts}:
-            if c in picked:
+            if c in picked or img in picked.values():
                 continue
             with Image.open(img) as im:
                 W, H = im.size
-            areas = [((g[2]-g[0])*(g[3]-g[1]))/(W*H) for g in gts if g[0] == c]
+            areas = [((g[3]-g[1])*(g[4]-g[2]))/(W*H) for g in gts if g[0] == c]
             if areas and 0.002 < max(areas) < 0.25:
                 picked[c] = img
         if len(picked) == 6:
             break
+    if len(picked) != 6:
+        raise ValueError("Need one distinct validation frame for each of six classes")
     paths = []
     for c in range(6):
         if c in picked:
             p = tmp / f"cls{c}.jpg"
             draw(picked[c], [g for g in load(picked[c]) if g[0] == c], p,
-                 title=f"{NAMES[c].replace('_', ' ')}  (green = ground truth)")
+                 title=f"{NAMES[c].replace('_', ' ')}")
             paths.append(p)
     grid(paths, OUT / "fig1_dataset.jpg", cols=3, cell_w=560)
 
