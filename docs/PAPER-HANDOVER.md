@@ -2,10 +2,16 @@
 
 [PDF](../paper/main.pdf) 和 [LaTeX](../paper/main.tex) 已同步。正文围绕一个问题展开：细化检测网格究竟提高了哪些器械的检出能力？原稿的实验数字有更新，请以本节和原始报告为准。
 
+## 01/01 更新
+
+[PR #16](https://github.com/lhh010/ScopePatrol/pull/16) 已完成 seed 0。[数据表与口径](post-presentation-experiments.md)已更新，论文正文尚未回填。可先写单次观察，保留多种子结论。
+
+> At seed 0, M2 improved six-class mAP50 from 0.342 to 0.376 over M0. However, mean AP50 across the three target instruments fell from approximately 0.194 to 0.157. The loss on syringes outweighed the gains on distal ends and short brushes. Replacing or flipping the gate at the selected first-epoch checkpoint left the reported AP values unchanged to three decimal places. This limits the evidence for a benefit from spatial alignment.
+
 ## 组员接下来写什么
 
-1. **补正式消融**。按 [GPU 交接](HANDOVER.md) 跑 M0、M1、M2。将 §5.5 的 Planned comparison 换成结果，保留固定网格的设计说明。M1−M0 估计引入细节的效果，M2−M1 估计门控增量。不能拿历史 B0 代替同环境 M0。先按同 seed 比较，补足三组种子再报均值和标准差。
-2. **核对门控**。用同一 M2 best 分别跑 normal、mean、flip，记录 α、G 的空间方差、输出变化。若 best 仍为常数，照实报告。若 M2 优于 M1 但两次干预没有影响，证据还不足以把收益归给空间对齐。
+1. **补正式消融**。按 [GPU 交接](HANDOVER.md) 补齐 M0、M1、M2 的 seed 1、2。将 §5.5 的 Planned comparison 换成结果，保留固定网格的设计说明。M1−M0 估计引入细节的效果，M2−M1 估计门控增量。不能拿历史 B0 代替同环境 M0。先按同 seed 比较，补足三组种子再报均值和标准差。
+2. **核对门控**。保留 seed 0 best 已有三组干预结果，补同一 last 的 normal、mean、flip 和 best 的 α=0，记录 α、G 的空间方差、输出变化。若 best 仍为常数，照实报告。若 M2 优于 M1 但两次干预没有影响，证据还不足以把收益归给空间对齐。
 3. **补指标和误报代价**。复用[候选分析与评测口径](post-presentation-experiments.md)，报告每 100 帧最多 1 次误报下的逐类召回。固定置信度 0.25、IoU 0.50 另算逐类及宏 F1。不能用验收报告中平均精确率与平均召回率反推宏 F1。
 4. **回写结论**。按实测结果更新摘要、引言最后一项、§5.5、讨论和结论。若只有注射器改善，限定到该类。若门控无收益，仍保留 M1 对照和原因分析。CPU 短跑只支持实现可用。
 5. **定稿**。核对真实作者、学号、内部报告及参考文献。换课程指定 CVPR 2027 模板，重新检查正文不超过 8 页。当前正文只列验证集实验。历史跨视角分析已用过 test，勿声称从未看过测试集，禁止将其用于调参。最后按[课程要求](course-requirements.md)整理权重、日志和论文。
@@ -23,12 +29,16 @@
 
 ## 正式消融回填表
 
-每个 seed 复制一份。横线表示待测，不能按零处理。另保留六类完整指标及运行日志。
+下表为 seed 0。每个新 seed 复制空表，last 行只作诊断。横线表示待测，不能按零处理。另保留六类完整指标及运行日志。
 
 | 组别 | mAP50 | mAP50–95 | 注射器 AP50 | 内镜头端 AP50 | 短毛刷 AP50 | 宏 F1 | ms/帧 |
 |---|---|---|---|---|---|---|---|
-| M0 | — | — | — | — | — | — | — |
-| M1 | — | — | — | — | — | — | — |
-| M2 | — | — | — | — | — | — | — |
-| M2 mean | — | — | — | — | — | — | — |
-| M2 flip | — | — | — | — | — | — | — |
+| M0 | 0.342 | 0.116 | 0.550 | 0.025 | 0.007 | — | — |
+| M1 | 0.342 | 0.123 | 0.401 | 0.044 | 0.002 | — | — |
+| M2 | 0.376 | 0.121 | 0.271 | 0.156 | 0.045 | — | — |
+| M2 mean | 0.376 | 0.121 | 0.271 | 0.156 | 0.045 | — | — |
+| M2 flip | 0.376 | 0.121 | 0.271 | 0.156 | 0.045 | — | — |
+| M2 best α=0 | — | — | — | — | — | — | — |
+| M2 last normal | — | — | — | — | — | — | — |
+| M2 last mean | — | — | — | — | — | — | — |
+| M2 last flip | — | — | — | — | — | — | — |

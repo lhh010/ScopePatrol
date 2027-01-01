@@ -1,6 +1,6 @@
-# ScopePatrol 实验交接（12/23 汇报后更新）
+# ScopePatrol 实验交接（2027-01-01）
 
-> **12/23 汇报后更新**　[方法设计、B0 候选诊断与消融排期](post-presentation-experiments.md)。优先完成 M0/M1/M2 对照。
+> [PR #16](https://github.com/lhh010/ScopePatrol/pull/16) 已提交 seed 0 结果。[评审及五项补实验](https://github.com/lhh010/ScopePatrol/pull/16#pullrequestreview-6582603279)已通过 GitHub 发给组员。
 
 > 新接手的组员从这份文档开始。配套:[TODO.md](../TODO.md)(任务池)、
 [experiment-registry.md](experiment-registry.md)(实验编号与命令)、
@@ -9,7 +9,15 @@
 
 ## M0 / M1 / M2 单卡实验交接
 
-**先跑三组单轮检查，再跑 seed 0 正式对照。** M0 复现原六类 YOLO11s，M1 在 P3 加入浅层细节，M2 再用 P4 预测空间门控。先比较 M1 与 M0，再比较 M2 与 M1。详见[实验设计和判断标准](post-presentation-experiments.md)。本地仅验证了 CPU 流程，GPU 指标待填。
+**已有 smoke 和 seed 0，不要重复启动。** [结果与判断标准](post-presentation-experiments.md)按 PR 提交 1481ddc 记录。M2 最佳权重在第 1 轮，三种推理的精度指标在三位小数下一致。三组均未达业务验收线，训练已正常结束。
+
+| 优先级 | 任务 | 操作 |
+|---|---|---|
+| P0 | M0/M1/M2 配对复现 | 第 1、2 节配置环境和函数，第 3 节依次跑 seed 1、2 |
+| P0 | M2-s0 last 的 normal、mean、flip | 第 4 节，诊断门控，不参与选模 |
+| P0 | 三组 best 候选覆盖 | 第 5 节，CPU 可立刻开始 |
+| P1 | M2-s0 best 的 α=0 | 第 4 节，与原 best normal 比较 |
+| P1 | 同误报预算召回、逐类和宏 F1 | 第 5 节，固定 val |
 
 ### 1　准备环境
 
@@ -31,13 +39,14 @@ python -m unittest discover -s tests -v
 
 核对 unified_6cls 六类顺序与数据版本，train 23,196 帧、val 5,173 帧。只用 train 和 val。三组用同一环境、同一张卡和同一份权重。以下命令使用默认 patience 20，单卡运行，不加 `--model` 或 `--noise-aware`。
 
-### 2　单轮检查
+### 2　加载训练和验证函数
 
 ```bash
 batch=16
 workers=4
 train_group() {
     local mode=$1 seed=$2 epochs=$3 name=$4
+    if [[ -e "runs/$name" || -e "$name.train.log" ]]; then echo "Existing run: $name"; return 1; fi
     python 01_train.py unified_6cls --fusion "$mode" --weights yolo11s.pt \
         --seed "$seed" --epochs "$epochs" --imgsz 640 --batch "$batch" \
         --workers "$workers" --device 0 --exp "$name" 2>&1 | tee "$name.train.log"
@@ -50,6 +59,11 @@ validate_group() {
     test -s "runs/$out/acceptance_report.md"
     test -s "runs/${out}_val/predictions.json"
 }
+```
+
+以下仅供新环境单轮复核。已有 smoke 的机器跳过此段。
+
+```bash
 for mode in M0 M1 M2; do
     train_group "$mode" 0 1 "$mode-s0-smoke"
     validate_group "$mode-s0-smoke"
@@ -75,15 +89,62 @@ run_seed() {
     validate_group "M2-s$seed" mean
     validate_group "M2-s$seed" flip
 }
-run_seed 0
-# 核对首组结果和剩余机时，再依次取消注释
-# run_seed 1
-# run_seed 2
+run_seed 1
+run_seed 2
 ```
 
 mean 把每张图的门控替换为空间均值，flip 水平翻转门控。两者复用同一 M2 best，无需重训。报告分别保存在 `runs/M2-s0-mean/` 与 `runs/M2-s0-flip/`。若 best 的门控几乎恒定，先报告这一事实，不能据此断言空间信息无用。
 
 **交付**　记录提交号、GPU、命令、训练时长和峰值显存。将各组 `args.yaml`、`fusion.json`、`results.csv`、`acceptance_report.md` 和检查结果汇总到[注册表](experiment-registry.md)。按同 seed 报告六类 mAP50、mAP50-95、逐类 AP50、AP_small、参数量和 batch 1 推理耗时，重点看短毛刷、内镜头端和其余四类的变化。保留原始日志、best/last 和 `runs/<编号>_val/predictions.json` 供复核，大文件不进 Git。单种子结果仅作初步观察。
+
+### 4　已有 seed 0 权重的补实验
+
+在原训练机器的 pipeline 目录运行，先加载第 2 节的函数。PR 只提供训练记录，权重和全量预测需从原实验目录读取。先确认 M2-s0 的 args.yaml 仍指向同一份 unified_6cls。以下命令只创建独立诊断目录，原 best 和 last 保持不变。已有同名输出时先核对，勿覆盖。
+
+```bash
+set -euo pipefail
+test -s runs/M2-s0/weights/last.pt
+test -s runs/M2-s0/weights/best.pt
+python - <<'PY'
+from pathlib import Path
+from shutil import copyfile
+from ultralytics import YOLO
+import torch
+src = Path("runs/M2-s0")
+for suffix in ("last", "last-mean", "last-flip", "alpha0"):
+    for tail in ("", "_val"):
+        path = Path(f"{src}-{suffix}{tail}")
+        if path.exists():
+            raise FileExistsError(path)
+for suffix in ("last", "alpha0"):
+    dst = Path(f"{src}-{suffix}")
+    (dst / "weights").mkdir(parents=True)
+    copyfile(src / "args.yaml", dst / "args.yaml")
+    out = dst / "weights/best.pt"
+    if suffix == "last":
+        copyfile(src / "weights/last.pt", out)
+    else:
+        model = YOLO(str(src / "weights/best.pt"))
+        with torch.no_grad():
+            model.model.model[-1].fusion.alpha.zero_()
+        model.save(str(out))
+        assert YOLO(str(out)).model.model[-1].fusion.alpha.item() == 0
+PY
+# P0，02_validate 默认读 best.pt，诊断目录中的文件是 last.pt 的副本
+for gate in normal mean flip; do
+    validate_group M2-s0-last "$gate"
+done
+# P1，仅在 M2 best 上关闭整个细节残差
+validate_group M2-s0-alpha0
+```
+
+分别比较 last 的三种推理，以及原 best 与 alpha0。不要跨轮次归因。关闭 α 同时移除细节与门控，无法单独验证空间选择。记录每组检查点来源、逐类 AP50、三类均值和六类 mAP50，保留未舍入值。若只有三位小数，注明精度限制。
+
+### 5　CPU 评估可与 GPU 训练并行
+
+- P0　从 [候选复核代码](post-presentation-experiments.md) 出发，将 B0_val 依次换成 M0-s0_val、M1-s0_val、M2-s0_val，读取各自的 predictions.json。核对 5,173 帧、22,544 个标注和指纹 c0efed31ebf58b8e。报三类在 IoU 0.30 / 0.50 / 0.75 的覆盖数，并在 IoU 0.50 下另列分数 ≥0.05 和 ≥0.25。缺文件请从原 best 复验到新目录，勿把缺数据记为零。
+- P1　同帧同类、IoU ≥0.50 一对一匹配。每类按置信度降序扫描，同分整组纳入，累计 FP ≤51 时取最高召回。固定分数 ≥0.25 另报 TP、FP、FN 和 F1 = 2TP / (2TP + FP + FN)，六类 F1 取等权平均。候选覆盖允许重复命中，不能拿来算 F1。
+- 回传精简结果表和复算脚本，原始权重和预测保留在实验机。按[论文交接](PAPER-HANDOVER.md)填表。
 
 ## 1. 项目一页纸
 
