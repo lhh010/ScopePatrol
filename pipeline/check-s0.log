@@ -1,0 +1,7 @@
+Matched initialization {'seed': 0, 'torch': '2.7.0a0+7c8ec84dab.nv25.03', 'ultralytics': '8.4.230', 'base_sha256': '2ad25a7956f27d6bee82e744dcf83a271da6fb42d677a31e5df7b1eb4c1f0e59', 'weights_sha256': '85a76fe86dd8afe384648546b56a7a78580c7cb7b404fc595f97969322d502d5'}
+runs/M2-s0/weights/best.pt alpha 0.00397491455078125 G_mean 0.9681118130683899 G_spatial_var 0.00018483833991922438
+mean max_abs_output_delta 0.036376953125
+flip max_abs_output_delta 0.0319061279296875
+runs/M2-s0/weights/last.pt alpha 0.1220703125 G_mean 0.4787362217903137 G_spatial_var 0.04344082623720169
+mean max_abs_output_delta 16.912139892578125
+flip max_abs_output_delta 17.04583740234375
