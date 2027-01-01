@@ -19,13 +19,37 @@ class FusionTests(unittest.TestCase):
         with torch.no_grad():
             reference = base(x)[0]
             self.assertEqual(tuple(reference.shape), (1, 10, 8400))
-            for mode in ("M0", "M1", "M2"):
+            for mode in ("M0", "M1", "M2", "M3"):
                 model = attach(copy.deepcopy(base), mode)
                 for name, param in base.named_parameters():
                     self.assertTrue(torch.equal(param, model.get_parameter(name)), name)
                 y, raw = model(x)
                 self.assertEqual([t.shape[-1] for t in raw["feats"]], [80, 40, 20])
                 torch.testing.assert_close(y, reference, rtol=0, atol=0)
+
+    def test_channel_gradient_and_ablation(self):
+        torch.manual_seed(13)
+        m = DetailFusion(8, 16, 32, True, channel=True)
+        s, f, c = torch.rand(3, 8, 16, 24), torch.rand(3, 16, 8, 12), torch.rand(3, 32, 4, 6)
+        torch.testing.assert_close(m.channel_gate(c), torch.ones(3, 16, 1, 1))
+        opt = torch.optim.SGD(m.parameters(), lr=0.001)
+        for step in range(3):
+            opt.zero_grad()
+            (m(s, f, c) * torch.randn_like(f)).sum().backward()
+            # Alpha learns first, then the final projection, then the hidden layer.
+            if step == 2:
+                for p in m.channel.parameters():
+                    self.assertTrue(torch.isfinite(p.grad).all())
+                    self.assertGreater(p.grad.abs().sum().item(), 0)
+            opt.step()
+        g = m.channel_gate(c)
+        self.assertGreater(g.var(dim=1).mean().item(), 0)
+        self.assertGreater(g.var(dim=0).mean().item(), 0)
+        m.intervention = "channel-mean"
+        torch.testing.assert_close(m.channel_gate(c), g.mean(1, keepdim=True))
+        m.intervention = "channel-off"
+        torch.testing.assert_close(m.channel_gate(c), torch.ones_like(g))
+        self.assertTrue(torch.equal(m(s, f, c), f + m.alpha * (m.detail(s) * m.spatial_gate(c, f.shape[-2:]))))
 
     def test_empty_targets(self):
         from ultralytics.cfg import get_cfg

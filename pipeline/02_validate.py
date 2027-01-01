@@ -63,7 +63,9 @@ def evaluate(group, thr, batch=None, gate="normal", workers=None):
     if gate != "normal":
         fusion = getattr(model.model.model[-1], "fusion", None)
         if fusion is None or fusion.gate is None:
-            raise ValueError("--gate mean/flip requires an M2 checkpoint")
+            raise ValueError("--gate mean/flip requires an M2 or M3 checkpoint")
+        if gate.startswith("channel-") and not hasattr(fusion, "channel"):
+            raise ValueError("Channel interventions require an M3 checkpoint")
         fusion.intervention = gate
     n_params = int(sum(p.numel() for p in model.model.parameters()))
     validator = None
@@ -154,11 +156,11 @@ def main():
     parser = argparse.ArgumentParser(description="验证训练产出的 best.pt")
     parser.add_argument("groups", nargs="*", help="实验目录名称")
     parser.add_argument("--batch", type=int, help="只覆盖验证的批量大小")
-    parser.add_argument("--gate", choices=["normal", "mean", "flip"], default="normal")
+    parser.add_argument("--gate", choices=["normal", "mean", "flip", "channel-mean", "channel-off"], default="normal")
     parser.add_argument("--workers", type=int)
     args = parser.parse_args()
     if args.gate != "normal" and not args.groups:
-        parser.error("--gate requires an explicit M2 run")
+        parser.error("--gate requires an explicit M2 or M3 run")
     if args.batch is not None and args.batch < 1:
         parser.error("--batch 必须是正整数")
 

@@ -1,6 +1,13 @@
 # 实验注册表(论文表格 ↔ runs 目录映射)
 
-> **12/23 汇报后更新**　[方法设计、B0 候选诊断与消融排期](post-presentation-experiments.md)。优先完成 M0/M1/M2 对照。
+> **01/01 更新**　[M0–M2 seed 0 结果](post-presentation-experiments.md)来自 PR #16。优先按[交接第 3 节与第 3a 节](HANDOVER.md)补 M0–M2 种子 1、2，再跑 M3。
+
+| 新编号 | 变量 | 状态 |
+|---|---|---|
+| M3-s0-smoke | 空间和通道门控，GPU 单轮 | CPU 子集另已验证，GPU 待跑 |
+| M3-s0 | 与 M2 同配置，仅增加通道门控 | 待跑 |
+| M3-s0-channel-mean / M3-s0-channel-off | 同一 best 的通道均值 / 单位增益 | 待 M3，无需重训 |
+| M3-s1 / M3-s2 | 同种子配对复验 | 视机时安排 |
 
 > 每次训练前查这张表取实验编号;跑完在下方勾选并填一行结果。
 `runs/<编号>/`(含 weights、results.csv、args.yaml)就是提交物(2)训练日志,**不许删**。

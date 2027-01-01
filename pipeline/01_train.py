@@ -47,7 +47,7 @@ def parse_args():
     ap.add_argument("--scale", type=float, default=None, help="尺度抖动上限(A6,默认 0.5,可试 0.9)")
     ap.add_argument("--freeze", type=int, default=None, help="冻结 backbone 前 N 层(C-frz1)")
     ap.add_argument("--lam", type=float, default=None, help="路径 B 的插值帧权重 λ(默认读 config)")
-    ap.add_argument("--fusion", choices=["M0", "M1", "M2"], help="原检测头 / 细节注入 / 空间门控")
+    ap.add_argument("--fusion", choices=["M0", "M1", "M2", "M3"], help="原检测头 / 细节注入 / 空间门控 / 空间与通道门控")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--device", default=None)

@@ -7,7 +7,9 @@
 [task-assignments.md](task-assignments.md)(分工)、
 [innovation-plan.md](innovation-plan.md)(创新点设计)。
 
-## M0 / M1 / M2 单卡实验交接
+## M0–M3 单卡实验交接
+
+**截止前安排**　1 月 2 日优先跑完 M0–M2 的种子 1、2，再安排 M3。原种子 0 在 RTX 4090 上三组训练合计约 2.67 小时，两组约 5.4 小时仅供排期，早停轮数、验证和排队另计。CPU 分析同步做。1 月 3 日建议锁定方案，1 月 4 日预留给最终评估、论文和归档。若时间不足，先保完整配对及机制诊断，暂缓新增模型、数据增强和密集滑窗。
 
 **已有 smoke 和 seed 0，不要重复启动。** [结果与判断标准](post-presentation-experiments.md)按 PR 提交 1481ddc 记录。M2 最佳权重在第 1 轮，三种推理的精度指标在三位小数下一致。三组均未达业务验收线，训练已正常结束。
 
@@ -16,12 +18,14 @@
 | P0 | M0/M1/M2 配对复现 | 第 1、2 节配置环境和函数，第 3 节依次跑 seed 1、2 |
 | P0 | M2-s0 last 的 normal、mean、flip | 第 4 节，诊断门控，不参与选模 |
 | P0 | 三组 best 候选覆盖 | 第 5 节，CPU 可立刻开始 |
+| P1 | M3 单轮检查、seed 0 与两次通道干预 | 第 3a 节，复用同 seed 的 M2 |
 | P1 | M2-s0 best 的 α=0 | 第 4 节，与原 best normal 比较 |
 | P1 | 同误报预算召回、逐类和宏 F1 | 第 5 节，固定 val |
+| P2 | M3 seed 1、2，空间干预 | 先补配对种子，再做扩展 |
 
 ### 1　准备环境
 
-在干净的仓库根目录、已安装 CUDA 版 PyTorch 的环境下执行。以下各段共用同一个 Bash 会话。单卡示例用 0 号卡，已有调度器分配时遵守分配。数据与原始 `yolo11s.pt` 需另行准备，勿用 B0 的 best.pt 替代。必须保留本仓库 `pipeline/utils`，自定义权重重载依赖它。
+以下示例假定 origin 指向 lhh010/ScopePatrol。使用 fork 时先将上游 dev 同步到包含本次 M3 实现的工作分支，保留 PR #16 的本地记录和权重，跳过示例的切换与拉取操作。在干净的仓库根目录、已安装 CUDA 版 PyTorch 的环境下执行。以下各段共用同一个 Bash 会话。单卡示例用 0 号卡，已有调度器分配时遵守分配。数据与原始 `yolo11s.pt` 需另行准备，勿用 B0 的 best.pt 替代。必须保留本仓库 `pipeline/utils`，自定义权重重载依赖它。
 
 ```bash
 set -euo pipefail
@@ -29,6 +33,7 @@ git switch dev
 git pull --ff-only origin dev
 git rev-parse HEAD
 cd pipeline
+python 01_train.py --help | grep -F M3
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 python -m pip install -r requirements.txt ultralytics==8.4.230 faster-coco-eval
 python -c 'import torch,ultralytics; assert torch.cuda.is_available(); print(torch.__version__,ultralytics.__version__,torch.cuda.get_device_name(0))'
@@ -54,6 +59,9 @@ train_group() {
 validate_group() {
     local name=$1 gate=${2:-normal} rc=0 out=$1
     if [[ "$gate" != normal ]]; then out="$name-$gate"; fi
+    if [[ -e "runs/$out/acceptance_report.md" || -e "runs/${out}_val" ]]; then
+        echo "Existing validation output for $out"; return 1
+    fi
     python 02_validate.py "$name" --batch 1 --workers "$workers" --gate "$gate" || rc=$?
     if [[ $rc != 0 && $rc != 2 ]]; then return "$rc"; fi
     test -s "runs/$out/acceptance_report.md"
@@ -89,6 +97,7 @@ run_seed() {
     validate_group "M2-s$seed" mean
     validate_group "M2-s$seed" flip
 }
+# 只启动缺少的完整组。部分完成时按第 2 节函数单独补缺。
 run_seed 1
 run_seed 2
 ```
@@ -96,6 +105,46 @@ run_seed 2
 mean 把每张图的门控替换为空间均值，flip 水平翻转门控。两者复用同一 M2 best，无需重训。报告分别保存在 `runs/M2-s0-mean/` 与 `runs/M2-s0-flip/`。若 best 的门控几乎恒定，先报告这一事实，不能据此断言空间信息无用。
 
 **交付**　记录提交号、GPU、命令、训练时长和峰值显存。将各组 `args.yaml`、`fusion.json`、`results.csv`、`acceptance_report.md` 和检查结果汇总到[注册表](experiment-registry.md)。按同 seed 报告六类 mAP50、mAP50-95、逐类 AP50、AP_small、参数量和 batch 1 推理耗时，重点看短毛刷、内镜头端和其余四类的变化。保留原始日志、best/last 和 `runs/<编号>_val/predictions.json` 供复核，大文件不进 Git。单种子结果仅作初步观察。
+
+### 3a　M3 通道门控（P1，单独运行）
+
+先完成第 1 节、加载第 2 节的两个函数。在原 GPU 环境的 pipeline 目录运行，沿用 640 / batch 16 / workers 4、100 轮上限、patience 20。**第 3 节 run_seed 只跑 M0–M2，已有这三组时直接跳到这里。** 从同一份原始 yolo11s.pt 初始化，不能接着 M2 的 best 训练。
+
+先做一次单轮检查。原机器若无前三组 smoke 的 fusion.json，可先跑 M3 冒烟和独立验证，正式比较前务必找回同 seed 的四份元数据及 M2 权重。PR 的训练记录不含权重。
+
+```bash
+train_group M3 0 1 M3-s0-smoke
+validate_group M3-s0-smoke
+python 17_check_fusion.py M0-s0-smoke M1-s0-smoke M2-s0-smoke M3-s0-smoke
+```
+
+单轮检查正常再跑正式组。下列函数会在训练前检查配对材料，M3 每个 seed 只训练一次。若只剩验证未跑，调用 validate_group，不要从头启动训练。
+
+```bash
+run_m3() {
+    local seed=$1 mode gate name="M3-s$1"
+    for mode in M0 M1 M2; do
+        test -s "runs/$mode-s$seed/fusion.json"
+    done
+    test -s "runs/M2-s$seed/weights/best.pt"
+    test -s "runs/M2-s$seed/weights/last.pt"
+    train_group M3 "$seed" 100 "$name"
+    python 17_check_fusion.py "M0-s$seed" "M1-s$seed" "M2-s$seed" "$name" | tee "check-$name.log"
+    for gate in normal channel-mean channel-off; do
+        validate_group "$name" "$gate"
+    done
+}
+run_m3 0
+# M0–M2 同种子齐全且有机时再补
+# run_m3 1
+# run_m3 2
+```
+
+- 17_check_fusion 校验四组初始权重、seed 和软件版本。核对 args.yaml 的实际配置、日志中优化器及训练集版本。默认只取四张验证帧，看 best 和 last 的 α、空间方差、通道方差及跨图方差。通道方差大而跨图方差小，可能只学到了固定偏好。探针统计不能代表全量性能。
+- channel-mean 对每张图的 128 个权重取均值，保留平均增益。channel-off 把通道权重置为 1，保留空间门控。两次都复用同一 M3 best，**关闭通道不等于重训 M2**。mean 和 flip 只干预空间门控，有余量再跑。输出分别为 runs/M3-s0、runs/M3-s0-channel-mean、runs/M3-s0-channel-off，各自预测目录后缀为 _val。
+- 初始 α=0，最后一层通道投影也为零。第一步先更新 α，再更新输出投影，之后隐藏层才可能有梯度。若正式训练的 best 和 last 都无变化，先查有效优化步数、梯度、半精度舍入及权重加载。不要直接归为负结果。
+- 正式比较先按同 seed 算 M3−M2，主指标为注射器、内镜头端、短毛刷 AP50 的等权均值，另报逐类 AP50、六类 mAP50、mAP50–95、AP_small、F1 和延迟。若只有单次结果，明确标注。两个通道干预都不改变指标时，不主张提升来自通道选择。
+- 本地已用 24 张训练和 8 张验证帧，160 输入、batch 2、CPU 跑 6 轮，重载及五种推理路径通过。小样本未达业务验收线，不计入论文精度表。
 
 ### 4　已有 seed 0 权重的补实验
 

@@ -1,4 +1,4 @@
-"""YOLO11s M0/M1/M2. Keep Detect and its pretrained state-dict keys intact."""
+"""YOLO11s M0/M1/M2/M3. Keep Detect and its pretrained state-dict keys intact."""
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +12,7 @@ from ultralytics.nn.modules import Detect
 
 
 class DetailFusion(nn.Module):
-    def __init__(self, shallow, fine, context, gated):
+    def __init__(self, shallow, fine, context, gated, channel=False):
         super().__init__()
         self.detail = nn.Sequential(
             nn.PixelUnshuffle(2),
@@ -24,7 +24,28 @@ class DetailFusion(nn.Module):
         if gated:
             nn.init.zeros_(self.gate.weight)
             nn.init.zeros_(self.gate.bias)
+        if channel:
+            if not gated:
+                raise ValueError("M3 requires the spatial gate")
+            hidden = max(context // 16, 1)
+            self.channel = nn.Sequential(
+                nn.AdaptiveAvgPool2d(1),
+                nn.Conv2d(context, hidden, 1),
+                nn.SiLU(),
+                nn.Conv2d(hidden, fine, 1),
+            )
+            # Start with unit gain, so M3 initially matches M2 even for nonzero alpha.
+            nn.init.zeros_(self.channel[-1].weight)
+            nn.init.zeros_(self.channel[-1].bias)
         self.intervention = "normal"
+
+    def channel_gate(self, context):
+        g = 2 * self.channel(context).sigmoid()
+        if self.intervention == "channel-mean":
+            return g.mean(1, keepdim=True)
+        if self.intervention == "channel-off":
+            return torch.ones_like(g)
+        return g
 
     def spatial_gate(self, context, size):
         logits = F.interpolate(self.gate(context), size=size, mode="bilinear", align_corners=False)
@@ -39,6 +60,9 @@ class DetailFusion(nn.Module):
         detail = self.detail(shallow)
         if self.gate is not None:
             detail = detail * self.spatial_gate(context, fine.shape[-2:])
+        # Older M1/M2 checkpoints do not have a channel module.
+        if hasattr(self, "channel"):
+            detail = detail * self.channel_gate(context)
         return fine + self.alpha.to(fine.dtype) * detail
 
 
@@ -50,7 +74,7 @@ def _fuse_inputs(head, args):
 
 def attach(model, mode):
     head = model.model[-1]
-    if mode not in ("M0", "M1", "M2"):
+    if mode not in ("M0", "M1", "M2", "M3"):
         raise ValueError(mode)
     if (type(head) is not Detect or head.f != [16, 19, 22]
             or head.stride.tolist() != [8, 16, 32] or head.nc != 6):
@@ -62,7 +86,8 @@ def attach(model, mode):
         return model
     # Do not change RNG state for the training loader or original detector.
     with torch.random.fork_rng(devices=[]):
-        head.fusion = DetailFusion(*channels, gated=mode == "M2").to(next(head.parameters()))
+        head.fusion = DetailFusion(*channels, gated=mode in ("M2", "M3"), channel=mode == "M3")
+        head.fusion.to(next(head.parameters()))
     head.f = [*head.f, 2]
     model.save = sorted(set(model.save) | {2})
     head.register_forward_pre_hook(_fuse_inputs)
