@@ -1,6 +1,6 @@
 # ScopePatrol 实验交接（12/23 汇报后更新）
 
-> **12/23 汇报后更新**　[方法设计、B0 候选诊断与消融排期](post-presentation-experiments.md)。优先完成 M0/M1/M2 对照。
+> **12/23 汇报后更新**　[方法设计、B0 候选诊断与消融排期](post-presentation-experiments.md)。01/02 已完成三种子对照，详见[逐次报告](PAPER-HANDOVER.md#正式消融回填表)。
 
 > 新接手的组员从这份文档开始。配套:[TODO.md](../TODO.md)(任务池)、
 [experiment-registry.md](experiment-registry.md)(实验编号与命令)、
@@ -9,7 +9,7 @@
 
 ## M0 / M1 / M2 单卡实验交接
 
-**先跑三组单轮检查，再跑 seed 0 正式对照。** M0 复现原六类 YOLO11s，M1 在 P3 加入浅层细节，M2 再用 P4 预测空间门控。先比较 M1 与 M0，再比较 M2 与 M1。详见[实验设计和判断标准](post-presentation-experiments.md)。本地仅验证了 CPU 流程，GPU 指标待填。
+**以下命令供复现，原始结果已归档。** M0 复现原六类 YOLO11s，M1 在 P3 加入浅层细节，M2 再用 P4 预测空间门控。先比较 M1 与 M0，再比较 M2 与 M1。详见[实验设计和判断标准](post-presentation-experiments.md)。数据见[注册表](experiment-registry.md)。如需重训，请在独立工作目录中保留空的实验输出路径，避免覆盖已提交的记录。
 
 ### 1　准备环境
 
@@ -84,6 +84,35 @@ run_seed 0
 mean 把每张图的门控替换为空间均值，flip 水平翻转门控。两者复用同一 M2 best，无需重训。报告分别保存在 `runs/M2-s0-mean/` 与 `runs/M2-s0-flip/`。若 best 的门控几乎恒定，先报告这一事实，不能据此断言空间信息无用。
 
 **交付**　记录提交号、GPU、命令、训练时长和峰值显存。将各组 `args.yaml`、`fusion.json`、`results.csv`、`acceptance_report.md` 和检查结果汇总到[注册表](experiment-registry.md)。按同 seed 报告六类 mAP50、mAP50-95、逐类 AP50、AP_small、参数量和 batch 1 推理耗时，重点看短毛刷、内镜头端和其余四类的变化。保留原始日志、best/last 和 `runs/<编号>_val/predictions.json` 供复核，大文件不进 Git。单种子结果仅作初步观察。
+
+### 4　复算机制指标与换机诊断
+
+从 `pipeline/` 运行。离线复算需要原始验证集和各组 `runs/<编号>_val/predictions.json`。换机检查另需原 M2-s0 的 best.pt、last.pt 及指向本机数据的 args.yaml。交接时在独立的 M2-s0-local 目录引用两份权重，保留了原始配置。以下 Bash 示例使用相同别名。
+
+```bash
+python 18_m_metrics.py M{0,1,2}-s0 --out runs/M-s0-metrics
+for s in 1 2; do
+    python 18_m_metrics.py M{0,1,2}-s"$s" M2-s"$s"-{mean,flip} --out "runs/M-s$s-metrics"
+done
+
+diagnose() {
+    local name=$1 gate=$2 rc=0 out=$1
+    shift 2
+    if [[ "$gate" != normal ]]; then out="$name-$gate"; fi
+    python 02_validate.py M2-s0-local --batch 1 --workers 4 --name "$name" --gate "$gate" "$@" || rc=$?
+    [[ $rc == 0 || $rc == 2 ]]
+    test -s "runs/$out/acceptance_report.md"
+    test -s "runs/${out}_val/predictions.json"
+}
+diagnose M2-s0-newbest normal
+for gate in normal mean flip; do
+    diagnose M2-s0-newlast "$gate" --ckpt last
+done
+diagnose M2-s0-newalpha0 normal --alpha0
+python 18_m_metrics.py M2-s0-new{best,last,last-mean,last-flip,alpha0} --out runs/M-s0-newmetrics
+```
+
+先确认新机器 best 的 normal 与原报告一致，再比较 α=0 和 last。只把各正式组 best 的 normal 纳入跨种子统计。四份机制报告见[实验注册表](experiment-registry.md)。
 
 ## 1. 项目一页纸
 

@@ -10,6 +10,7 @@
     python 02_validate.py B0 --batch 1   # 用较小批量验证已有权重
 """
 import argparse
+import json
 import sys
 from importlib.util import find_spec
 from pathlib import Path
@@ -48,11 +49,12 @@ def result_name(group, gate):
     return group if gate == "normal" else f"{group}-{gate}"
 
 
-def evaluate(group, thr, batch=None, gate="normal", workers=None):
+def evaluate(group, thr, batch=None, gate="normal", workers=None, ckpt="best",
+             out_name=None, alpha0=False):
     """跑 val,返回 (metrics_dict, per_class_list, passed, reasons)。"""
     from ultralytics import YOLO
 
-    weight = RUNS / group / "weights" / "best.pt"
+    weight = RUNS / group / "weights" / f"{ckpt}.pt"
     data = data_yaml_of(group)
     if not weight.exists():
         return None, None, None, [f"缺权重 {weight},先跑 01_train.py"]
@@ -60,11 +62,15 @@ def evaluate(group, thr, batch=None, gate="normal", workers=None):
         return None, None, None, [f"缺 data.yaml {data}"]
 
     model = YOLO(str(weight))
+    fusion = getattr(model.model.model[-1], "fusion", None)
     if gate != "normal":
-        fusion = getattr(model.model.model[-1], "fusion", None)
         if fusion is None or fusion.gate is None:
             raise ValueError("--gate mean/flip requires an M2 checkpoint")
         fusion.intervention = gate
+    if alpha0:
+        if fusion is None:
+            raise ValueError("--alpha0 requires an M1 or M2 checkpoint")
+        fusion.alpha.data.zero_()
     n_params = int(sum(p.numel() for p in model.model.parameters()))
     validator = None
 
@@ -78,9 +84,10 @@ def evaluate(group, thr, batch=None, gate="normal", workers=None):
     batch_args = {} if batch is None else {"batch": batch}
     if workers is not None:
         batch_args["workers"] = workers
+    run_name = out_name or group
     m = model.val(validator=capture_validator if find_spec("faster_coco_eval") else None,
                   data=str(data), split="val", save_json=True, verbose=False,
-                  project=str(RUNS), name=f"{result_name(group, gate)}_val", exist_ok=True, **batch_args)
+                  project=str(RUNS), name=f"{result_name(run_name, gate)}_val", exist_ok=True, **batch_args)
     names = model.names
     box = m.box
     ap_small, fps = scale_and_speed(m)
@@ -156,9 +163,20 @@ def main():
     parser.add_argument("--batch", type=int, help="只覆盖验证的批量大小")
     parser.add_argument("--gate", choices=["normal", "mean", "flip"], default="normal")
     parser.add_argument("--workers", type=int)
+    parser.add_argument("--ckpt", choices=["best", "last"], default="best")
+    parser.add_argument("--name", help="报告和预测目录名。默认与实验目录相同")
+    parser.add_argument("--alpha0", action="store_true", help="推理时把融合系数 α 置 0")
     args = parser.parse_args()
     if args.gate != "normal" and not args.groups:
         parser.error("--gate requires an explicit M2 run")
+    if (args.ckpt != "best" or args.alpha0) and not args.name:
+        parser.error("--ckpt last 和 --alpha0 必须同时给出 --name，避免覆盖原报告")
+    if args.name is not None and (not args.name or Path(args.name).name != args.name or args.name in {".", ".."} or "\\" in args.name):
+        parser.error("--name 必须是单个目录名")
+    if args.name and len(args.groups) != 1:
+        parser.error("--name 只能配合一个实验目录")
+    if (args.ckpt == "last" or args.alpha0) and args.name == args.groups[0]:
+        parser.error("诊断输出必须与原实验目录分开")
     if args.batch is not None and args.batch < 1:
         parser.error("--batch 必须是正整数")
 
@@ -177,7 +195,9 @@ def main():
     any_error = any_fail = False
     for g in groups:
         print(f"\n=== 验证 {g} ===")
-        overall, per_class, passed, reasons = evaluate(g, thr, batch=args.batch, gate=args.gate, workers=args.workers)
+        overall, per_class, passed, reasons = evaluate(
+            g, thr, batch=args.batch, gate=args.gate, workers=args.workers,
+            ckpt=args.ckpt, out_name=args.name, alpha0=args.alpha0)
         if overall is None:
             print(f"  [skip] {'; '.join(reasons)}")
             any_error = True
@@ -190,7 +210,11 @@ def main():
         for pc in per_class:
             print(f"    {pc['name']:22s} P={pc['precision']:.3f} R={pc['recall']:.3f} "
                   f"mAP50={pc['map50']:.3f}")
-        report = write_report(result_name(g, args.gate), overall, per_class, passed, reasons, thr)
+        report_name = result_name(args.name or g, args.gate)
+        report = write_report(report_name, overall, per_class, passed, reasons, thr)
+        metrics_path = RUNS / report_name / "metrics.json"
+        metrics_path.write_text(json.dumps(
+            {"overall": overall, "per_class": per_class}, indent=2), encoding="utf-8")
         print(f"  结论: {'PASS ✅' if passed else 'FAIL ❌'}   报告: {report}")
         if not passed:
             any_fail = True
