@@ -16,7 +16,8 @@
 \maketitle
 
 \begin{abstract}
-A short brush and a gloved hand often occupy the same region of a reprocessing video. Increasing spatial resolution can expose the brush outline as well as reflections and glove texture. We study whether features from a coarser scale can guide the injection of shallow detail into a detector. Our residual branch rearranges stride-four features onto the existing stride-eight grid and uses stride-sixteen context to weight their contribution. This keeps all 8,400 prediction locations fixed at a 640-pixel input. On 5,173 validation frames, one spatially gated run raises six-class mAP50 from 0.342 to 0.376 over a matched baseline. Distal-end and brush AP50 increase, but the loss on syringes reduces the mean over the three target classes from 0.194 to 0.157. Replacing or flipping the spatial gate leaves AP unchanged to three decimal places. We investigate this discrepancy through checkpoint diagnostics and describe a channel-selective extension whose detection accuracy remains unmeasured.
+A short brush and a gloved hand often occupy the same region in endoscope reprocessing videos. Can a detector retain instrument detail without adding thousands of prediction sites? We rearrange stride-four features onto a stride-eight grid and use stride-sixteen context to weight the resulting residual. We compare a baseline, ungated fusion and spatially gated fusion across three paired training seeds on 5,173 validation frames. Spatial gating raises distal-end AP50 over ungated fusion in every pair, from 0.050 to 0.102 on average. Yet syringe AP50 falls from 0.459 for the baseline to 0.358 for the gated model. Mean AP50 across syringes, distal ends and short brushes falls from 0.170 to 0.159. At IoU 0.50 the gated model produces overlapping candidates for 24.7\% of brush annotations, but almost none survive a confidence cutoff of 0.25. Replacing or flipping the spatial gate changes six-class mAP50 by at most 0.001 at the reported precision. These results identify a class-specific trade-off and leave the contribution of spatial alignment unresolved.
+
 \end{abstract}
 
 \begin{figure*}[t]
@@ -28,14 +29,14 @@ A short brush and a gloved hand often occupy the same region of a reprocessing v
 
 \section{Introduction}\label{sec:intro}
 
-A reviewer watching a basin-side recording needs to distinguish a hand holding a brush from a hand operating a syringe. Detecting the hand alone leaves the instrument unidentified. Similarly, locating the endoscope control body tells the reviewer little about where the distal end is being handled. We study frame-level detection as one component of this workflow. Recognizing actions and judging procedural compliance lie outside our evaluation.
+To review endoscope cleaning in video, an observer must distinguish brushing a channel from flushing it with a syringe. Detecting the hand alone leaves the instrument unidentified. Similarly, locating the endoscope control body tells the reviewer little about where the distal end is being handled. We study frame-level detection as one component of this workflow. Recognizing actions and judging procedural compliance lie outside our evaluation.
 
 Earlier CleanSight work explored separate models for large and small objects~\cite{cleansight}. We revisit that decision on a common six-class annotation set. Splitting the models changes the features available to each class. Adding a finer prediction level also changes both the feature representation and the number of locations at which the detector can produce boxes.
 
 We ask whether a detector can recover fine detail while retaining the original prediction grid. We make three contributions.
 \begin{itemize}
   \item We align stride-four features with the stride-eight detection input. A residual path allows an exact baseline initialization and isolates the changes to one detection scale.
-  \item We derive spatial and channel weights from the same coarser feature map and define inference controls that separate the effects of location, channel identity and overall gain.
+  \item We compare feature injection with and without spatial gating across three paired seeds. We perturb the gate at inference to test whether the selected detectors rely on its spatial pattern.
   \item We compare feature injection with adding a finer detection level. We also trace missing detections through confidence filtering and window merging to identify which errors each approach could address.
 
 \end{itemize}
@@ -46,7 +47,7 @@ We ask whether a detector can recover fine detail while retaining the original p
 
 \paragraph{Context and attention.} Squeeze-and-excitation uses pooled features to recalibrate channels~\cite{se}. CBAM sequentially estimates channel and spatial attention on a feature map~\cite{cbam}. We draw on these operations to test a cross-scale question. Both weights come from P4 in parallel and act only on detail transferred from the stride-four backbone layer. The original P3 input retains a direct path to the detector.
 
-\paragraph{Assignment and specialization.} ATSS~\cite{atss} and TOOD~\cite{tal} address how training locations are assigned to objects. Our split-head experiment partitions the classes and applies assignment independently within each group. The feature-fusion experiment retains the original assignment procedure.
+\paragraph{Assignment and specialization.} ATSS~\cite{atss} selects positives using overlap statistics for each object. TOOD~\cite{tal} combines classification scores and localization quality to rank candidate locations. Our split-head experiment partitions the classes and applies assignment independently within each group. The feature-fusion experiment retains the original assignment procedure.
 
 \paragraph{Annotation provenance.} Work on noisy supervision includes selecting examples by loss~\cite{co-teaching,noisy-label-survey}. Our data provide a different signal. We estimate which boxes coincide with manually placed keyframes. This indicates how a label was generated, although the correctness of each box remains unknown.
 
@@ -59,7 +60,7 @@ We ask whether a detector can recover fine detail while retaining the original p
 \label{fig:scale}
 \end{figure}
 
-\paragraph{Data.} Frames are sampled every 4 frames from basin-side videos of endoscope reprocessing, annotated with axis-aligned boxes in Label Studio~\cite{cleansight}, and split by \emph{video} into train/val/test (23{,}196 / 5{,}173 / 6{,}786 frames), so no split shares a video. Six classes are kept: hand, scope control body, scope mid section (large objects), and syringe, scope distal end, short brush (small objects). Table~\ref{tab:stats} gives the per-class statistics over all 146{,}688 boxes, and Fig.~\ref{fig:dataset} shows one example per class.
+\paragraph{Data.} We sample every fourth frame from videos of endoscope reprocessing at a wash basin. We use axis-aligned boxes from Label Studio~\cite{cleansight} and split by \emph{video} into train/val/test (23{,}196 / 5{,}173 / 6{,}786 frames), so no split shares a video. Six classes are kept: hand, scope control body, scope mid section (large objects), and syringe, scope distal end, short brush (small objects). Table~\ref{tab:stats} gives the per-class statistics over all 146{,}688 boxes, and Fig.~\ref{fig:dataset} shows one example per class.
 
 \begin{table}[t]
 \centering\small
@@ -118,7 +119,7 @@ short\_brush & 0 & 1{,}743 & 661 & 2 \\
 
 \section{Context-guided detail fusion}\label{sec:method}
 
-A standard detector uses $80^2+40^2+20^2=8{,}400$ prediction locations at 640 pixels. Adding a stride-four head creates another 25,600 locations. We want to test the value of early features independently of this change in candidate density. Figure~\ref{fig:fusion} shows the resulting branch.
+At pyramid level $P_k$, adjacent grid points are $2^k$ input pixels apart. YOLO11s uses P3 through P5, giving $80^2+40^2+20^2=8{,}400$ prediction locations at 640 pixels. Adding a stride-four head creates another 25,600 locations. We want to test the value of early features independently of this change in candidate density. Figure~\ref{fig:fusion} shows the resulting branch.
 
 \begin{figure*}[t]
 \centering
@@ -156,9 +157,9 @@ D &= \mathrm{BN}\big(W_d * U_2(S)\big),\\
 G_s &= 2\sigma\big(\mathrm{Up}_2(W_g*C+b_g)\big),\\
 F'_{\mathrm{M2}} &= F+\alpha\,(G_s\odot D).
 \end{align}
-Both convolutions use $1\times1$ kernels. Bilinear interpolation brings the single-channel gate to $80\times80$. The same weight applies to all channels at each position. Context from the coarser grid can thus attenuate or amplify local detail. A potential benefit is to retain brush edges near fingers while suppressing unrelated edges elsewhere. We supply no hand coordinates to the gate.
+Here $*$ denotes $1\times1$ convolution, BN is batch normalization and $\odot$ denotes elementwise multiplication. $\mathrm{Up}_2$ bilinearly upsamples the logits to $80\times80$. Twice the sigmoid $\sigma$ maps zero to unit gain. The same weight applies to all channels at each position. Context from the coarser grid can thus attenuate or amplify local detail. A potential benefit is to retain brush edges near fingers while suppressing unrelated edges elsewhere. We supply no hand coordinates to the gate.
 
-\subsection{Channel selection from the same context}
+\subsection{Channel selection as an extension}
 A single spatial mask treats every response at a pixel equally. When a specular highlight and a brush edge coincide, the mask cannot attenuate one channel while retaining another. In M3 we pool the $40\times40$ P4 map over its spatial axes to obtain a 256-dimensional vector $z$. Two learned affine projections with a 16-unit bottleneck give
 \begin{align}
 h &= \mathrm{SiLU}(W_1z+b_1),\\
@@ -188,10 +189,26 @@ The first group contains hands, control bodies and mid sections. The second cont
   \item \textbf{B0 -- shared.} One YOLO11s, six classes, P3--P5 heads.
   \item \textbf{B1, separate detectors.} We train one YOLO11s per group and map predictions back to six class IDs.
   \item \textbf{D, separate heads.} The groups share a backbone and neck. The first predicts on P3--P5 and the second on P2--P4. Each uses an independent assigner and loss.
-  \item \textbf{E1 -- finer stride, shared head.} The standard head extended with a P2 (stride-4) detection head~\cite{fpn}; pretrained weights partially transferred.
+  \item \textbf{E1 -- finer stride, shared head.} We add a P2 (stride-4) output to the shared detector~\cite{fpn}. We transfer compatible pretrained weights.
   \item \textbf{E2 and E12, larger input.} We repeat the standard and P2 designs at 960 pixels.
-  \item \textbf{E3, overlapping tiles.} We apply B0 to 320-pixel tiles with 25\% overlap and merge predictions in image coordinates~\cite{sahi}. We also test magnifying the tiles before inference.
+  \item \textbf{E3, overlapping tiles.} We apply B0 to 320-pixel tiles with 25\% overlap (80 pixels) and merge predictions in image coordinates~\cite{sahi}. We also test magnifying the tiles before inference.
 \end{itemize}
+
+\begin{table*}[t]
+\centering\small
+\caption{Fixed-grid ablation on the full validation set. Entries are means $\pm$ sample standard deviations across three seeds. Target AP50 averages the three instrument columns within each seed. AP$_{\rm small}$ groups by area. Macro F1 averages six class scores at confidence 0.25. We compute AP summaries from per-run reports rounded to three decimals.}
+\label{tab:paired}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccc}
+\toprule
+Model & Syringe & Distal end & Brush & Target AP50 & mAP50 & AP$_{\rm small}$ & Macro F1\\
+\midrule
+M0 & $.459\pm.113$ & $.048\pm.038$ & $.004\pm.003$ & $.170\pm.042$ & $.360\pm.017$ & $.027\pm.007$ & $.389\pm.018$\\
+M1 & $.419\pm.094$ & $.050\pm.011$ & $.006\pm.007$ & $.158\pm.033$ & $.364\pm.019$ & $.037\pm.010$ & $.381\pm.020$\\
+M2 & $.358\pm.117$ & $.102\pm.048$ & $.016\pm.025$ & $.159\pm.026$ & $.363\pm.019$ & $.049\pm.011$ & $.388\pm.009$\\
+\bottomrule
+\end{tabular}
+\end{table*}
 
 \subsection{Data controls and window classification}\label{sec:rescue}
 
@@ -227,30 +244,20 @@ We filter training frames by their fraction of keyframe matches (C2a), paste sma
 
 \section{Experiments}\label{sec:exp}
 
-\paragraph{Protocol.} We use COCO-pretrained initialization for the YOLO detectors, up to 100 epochs and patience 20 for standard training. We select checkpoints on validation data. AP50 uses an IoU threshold of 0.5. We report its mean across six classes and mAP averaged over IoU thresholds from 0.50 to 0.95. The original B0 run provides the historical reference. To evaluate P2, we use a second baseline (B0-b4) trained with batch size four and seed zero, matching E1. Each comparison uses a single seed. All results below concern validation data.
+\paragraph{Protocol.} We use COCO-pretrained initialization for the YOLO detectors, up to 100 epochs and patience 20 for standard training. We select checkpoints on validation data. AP50 measures area under the precision--recall curve at an intersection-over-union (IoU) threshold of 0.5. We report its mean across six classes and mAP averaged over IoU thresholds from 0.50 to 0.95. The original B0 run provides the historical reference. To evaluate P2, we use a second baseline (B0-b4) trained with batch size four and seed zero, matching E1. The historical comparisons use one run per configuration. We repeat the fixed-grid study with three seeds. All results below concern validation data.
 
 \subsection{Fixed-grid ablation on the validation set}
-We trained M0--M2 with seed zero, batch size 16, 640-pixel inputs and patience 20. The initial six-class weights had identical hashes. We use M0 as the paired reference because the earlier B0 experiment used a separate training run. Our target metric averages AP50 for syringe, distal end and short brush equally. This class-based measure differs from area-based small-object AP.
+We trained M0, M1 and M2 with seeds 0, 1 and 2, batch size 16 and 640-pixel inputs. Within each seed the three runs shared identical initial detector weights, verified by hashing the six-class model before adding the branch. M0 is the paired reference. Our primary metric is the unweighted mean of AP50 for the syringe, distal end and short brush. These classes span different sizes, so we also report AP for small boxes across classes.
 
-\begin{table}[t]
-\centering\small\setlength{\tabcolsep}{3.5pt}
-\caption{Single-seed validation on the selected checkpoints. The final column averages the preceding three class AP50 values using the rounded reports. M3 has only undergone implementation checks.}
-\label{tab:paired}
-\begin{tabular}{lrrrrrr}
-\toprule
-& Best & Six-class & & & & Three-class\\
-Run & epoch & mAP50 & Syr. & Distal & Brush & mean\\
-\midrule
-M0 & 16 & 0.342 & 0.550 & 0.025 & 0.007 & 0.194\\
-M1 & 12 & 0.342 & 0.401 & 0.044 & 0.002 & 0.149\\
-M2 & 1  & 0.376 & 0.271 & 0.156 & 0.045 & 0.157\\
-\bottomrule
-\end{tabular}
-\end{table}
 
-\paragraph{What changed?} Detail alone leaves six-class mAP50 unchanged (Table~\ref{tab:paired}). With spatial gating, distal-end and brush AP50 rise by 0.131 and 0.038 over M0. Syringe AP50 falls by 0.279, outweighing those gains. Improvements on the hand, control body and mid section contribute to the higher six-class mean. Across M0, M1 and M2, small-area AP rises from 0.020 to 0.044 and 0.056, while mAP over IoU thresholds is 0.116, 0.123 and 0.121. A claim of general improvement across instruments would therefore depend on ignoring the target metric.
 
-\paragraph{Does the spatial pattern matter?} M2 selected its first epoch and stopped after 21 epochs. On four probe images, the selected checkpoint had $\alpha=0.004$ and mean spatial gate variance $1.85\times10^{-4}$. Both spatial interventions changed raw outputs, yet all three full-validation runs yielded 0.376 mAP50 and identical per-class AP50 to three decimals. The final checkpoint showed greater gate variance (0.0434) on the same probe. The selected model provides little evidence that spatial alignment explains its advantage. We retain the selected checkpoint for the comparison.
+\paragraph{Contribution of spatial gating.} Table~\ref{tab:paired} separates the effect of adding detail (M1 versus M0) from that of learning spatial weights (M2 versus M1). For distal ends, the three M2 minus M1 differences in AP50 were $+0.112$, $+0.024$ and $+0.021$. Across all three instruments, the corresponding differences were $+0.008$, $-0.062$ and $+0.055$. Their mean was below 0.001 in magnitude, with a sample standard deviation of 0.059. The small discrepancy with the difference between displayed means comes from rounding.
+
+\paragraph{Comparison with the paired baseline.} M2 scored lower than M0 on syringes in all three runs. The paired change in target AP50 was $-0.011\pm0.025$, even though average small-area AP increased from 0.027 to 0.049. Six-class mAP over IoU thresholds 0.50--0.95 was 0.123, 0.127 and 0.123 for M0, M1 and M2, respectively. The improvement on small boxes therefore did not translate into a consistent gain across the target instruments.
+
+\paragraph{Sensitivity to spatial alignment.} The selected M2 checkpoints came from epochs 1, 2 and 1. All had $|\alpha|<0.03$. Over four probe frames, the mean within-image variance of $G_s$ was below 0.001 for each checkpoint. Replacing the gate with its spatial mean left six-class mAP50 unchanged at three decimals for all seeds. Flipping it changed only seed 1, from 0.341 to 0.340 at that precision.
+
+In a separate seed-0 re-evaluation on a second machine, setting $\alpha=0$ changed mAP50 from 0.376 to 0.377. The final checkpoint showed higher spatial variance (0.0434) on the probe frames, yet normal, averaged and flipped gates all yielded 0.288 mAP50. We retain the selected checkpoints for all main comparisons. These interventions measure reliance on the gate at inference. They cannot rule out an effect on optimization during training.
 
 \paragraph{Scope of the M3 evidence.} We checked equal initial predictions, gradient flow and checkpoint reloading. A six-epoch CPU run on 24 training frames with eight validation frames verified that the two channel interventions change the raw output. These checks establish that the branch is active. Its effect on detection accuracy requires a matched full training run.
 
@@ -287,7 +294,7 @@ At 960 pixels, syringe AP50 again increases (0.230 to 0.535) and distal-end AP50
 
 \paragraph{Recall by size.} For a fixed operating point, we match predictions of confidence at least 0.25 to annotations of the same class one-to-one at IoU at least 0.5. Among 3,293 boxes occupying 0.2--0.5\% of a frame, B0-b4 finds 61 (1.85\%) and E1 finds 118 (3.58\%). The gain of 57 matches still leaves 3,175 objects undetected. In the 0.5--2\% bin, recall increases from 52.53\% to 54.88\%.
 
-\subsection{What survives confidence filtering?}
+\subsection{Candidate coverage and confidence filtering}
 
 We compare the original B0 export with all 22,544 validation annotations. For each annotation we ask whether any retained prediction of the same class meets both a score cutoff and an IoU threshold. One prediction may cover multiple annotations. This diagnostic measures availability of candidates after postprocessing. It does not penalize false positives and therefore cannot replace one-to-one recall or AP.
 
@@ -299,6 +306,33 @@ We compare the original B0 export with all 22,544 validation annotations. For ea
 \end{table}
 
 Table~\ref{tab:coverage} partitions the 461 brush annotations into four groups. For 285 there is no exported candidate at IoU 0.30. Another 51 have a best overlap between 0.30 and 0.50. For 124 the overlap reaches 0.50 but all qualifying scores fall below 0.25. Only one passes both conditions. Lowering the score threshold could recover some of the third group, while the first two groups require different predictions. The export alone cannot distinguish classification errors from poor localization, suppression or truncation.
+
+\paragraph{From coverage to usable detections.} We repeat the coverage analysis for M0--M2. We compute F1 as $2TP/(2TP+FP+FN)$ from true positives, false positives and missed annotations. For F1 and recall, each prediction and annotation can match at most once within a class at IoU $\geq0.50$. We sweep the score threshold separately per class, including tied scores together. A budget of one false positive per 100 frames allows 51 false positives on this split. We report the highest recall within this budget as a validation diagnostic.
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\caption{Three-seed means on the same frames. Cov. measures candidate coverage at IoU 0.50. Cov.@.25 adds a score cutoff of 0.25. $R_{51}$ is recall within the false-positive budget. F1 uses the fixed cutoff.}
+\label{tab:operating}
+\begin{tabular}{llrrrr}
+\toprule
+Class & Run & Cov. & Cov.@.25 & $R_{51}$ & F1\\
+\midrule
+Syringe & M0 & .786 & .500 & .258 & .516\\
+ & M1 & .854 & .368 & .227 & .425\\
+ & M2 & .821 & .379 & .178 & .391\\
+\midrule
+Distal end & M0 & .103 & .030 & .030 & .055\\
+ & M1 & .086 & .039 & .032 & .073\\
+ & M2 & .188 & .063 & .057 & .117\\
+\midrule
+Brush & M0 & .137 & .001 & .003 & .001\\
+ & M1 & .255 & .004 & .001 & .005\\
+ & M2 & .247 & .001 & .014 & .001\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:operating} shows why coverage alone can be misleading. For syringes, M2 covers more annotations than M0 but loses recall under the false-positive budget. For distal ends, both recall and F1 increase, although even M2 recovers only 5.7\% at that budget. For brushes, M2 covers 142, 118 and 81 of 461 annotations across the three runs. Only zero, one and zero remain covered at confidence 0.25. This explains how a model can produce plausible boxes while yielding almost no usable brush detections at the chosen threshold.
 
 \subsection{Class separation and data controls}
 
@@ -313,21 +347,28 @@ Copy-paste (A3) yields 0.348 mAP50 and brush AP50 of 0.003. A pasted brush may l
 \paragraph{Window size.} A square window of side $L$ has IoU at most $A/L^2$ with an object of area $A$ when $A\leq L^2$. A 192-pixel window thus requires an object of at least 18,432 pixels to reach IoU 0.5. On the full validation grid with stride 64, no such window reaches this threshold for any syringe, distal end or short brush. Even a correct class label cannot compensate for this localization constraint.
 
 \begin{table}[t]\centering\small\caption{E5 with 64-pixel windows on 300 uniformly sampled validation frames. Coverage counts brushes with a qualifying window. Hits after merging or NMS pool all three instrument classes.}\label{tab:windows}\setlength{\tabcolsep}{4pt}
-\begin{tabular}{lrrrrr}\toprule Stride & Windows & Coverage & Merge & NMS & ms/frame\\
+\begin{tabular}{lrrrrr}\toprule Stride & Win./frame & Coverage & Merge & NMS & ms/frame\\
 \midrule
  64 & 70 & 4/26 & 0 & 4 & 303\\16 & 999 & 13/26 & 0 & 9 & 4,906\\
 \bottomrule\end{tabular}
 \end{table}
-\paragraph{Window density and merging.} With a fixed classifier threshold of 0.6 and $128\times128$ crops, a denser grid covers more brushes (Table~\ref{tab:windows}). At stride 16, 19 annotations across the three classes have a qualifying window. Correct classifications leave 11 hits. Enclosing adjacent windows removes all 11, whereas NMS preserves nine. A union can extend far beyond an instrument even when one constituent window fits it well. Brush AP50 after NMS falls from 0.008 to 0.003 as stride decreases. Timing on an RTX 4090 includes reading, cropping, classification, both merging rules and match counting. It excludes whole-frame detection and final AP aggregation. The roughly sixteenfold cost increase provides little reason to favor dense scanning on this subset.
+\paragraph{Window density and merging.} We resize each $64\times64$ window to $128\times128$ for classification and keep scores above 0.6. A denser grid covers more brushes (Table~\ref{tab:windows}). At stride 16, 19 annotations across the three classes have a qualifying window. Correct classifications leave 11 hits. Enclosing adjacent windows removes all 11, whereas NMS preserves nine. A union can extend far beyond an instrument even when one constituent window fits it well. Brush AP50 after NMS falls from 0.008 to 0.003 as stride decreases. Timing on an RTX 4090 includes reading, cropping, classification, both merging rules and match counting. It excludes whole-frame detection and final AP aggregation. The roughly sixteenfold cost increase provides little reason to favor dense scanning on this subset.
 
 \section{Discussion and limitations}\label{sec:disc}
 
-The P2 comparisons favor syringes at both resolutions, whereas M2 trades syringe accuracy for higher distal-end and brush AP in one run. The fixed-grid comparison is sensitive to checkpoint selection. A single seed cannot separate architecture effects from training variability. The distal end and brush occupy a different size range and show little evidence of the same benefit. Motion blur during brushing, reflections, occlusion and overlapping hands are plausible sources of difficulty. We lack independent labels for these conditions and cannot estimate their separate effects. The sampled window experiment contains only 26 brushes, and video frames are correlated. Repeated training seeds and uncertainty estimates grouped by video would strengthen comparisons. Any annotation audit should separately review fast motion and scenes with multiple operators.
+The P2 comparisons favor syringes at both resolutions. Fixed-grid fusion shows its clearest gain on the distal end. The two studies use different training batches and separate reference runs, so their effect sizes cannot be compared as a single controlled experiment. For brushes, the M2 AP50 values of 0.045, 0.001 and 0.002 show how strongly one run influences the average.
+
+Seed 0 used PyTorch 2.7.0a0 and the other two seeds used 2.8.0. We paired models within each environment. With only three pairs, we treat the differences as descriptive. Frames from the same video are correlated, and the reported spread reflects training runs rather than uncertainty across new videos. Motion blur, reflections and occlusion remain hypotheses until independently annotated. The sliding-window subset contains only 26 brushes.
+
+\paragraph{Testing the mechanism.} A nearly uniform gate changes little when flipped. The observed insensitivity is therefore compatible with a residual that simply rescales features. A useful training control would replace the spatial map with its image mean throughout optimization, keeping the same projection and initialization. Comparing that model with M2 would test whether access to spatial variation during training explains the distal-end result.
+
+\paragraph{Next steps for brushes.} The candidate analysis suggests two separate tests. For missed brushes, sample additional clips across operators and label rapid strokes and occlusion explicitly. For low-scoring matches, compare the score distributions of true and false detections near hands. Evaluate both changes on held-out videos at the same false-positive budget. This would reveal whether extra labels improve localization, ranking, or both.
 
 \section{Conclusion}\label{sec:concl}
 
-Injecting shallow detail into the existing detection grid allows us to test feature changes without adding prediction sites. In a paired run, the spatially gated detector achieved higher six-class mAP50 but lower mean AP50 across the three target instruments. Disrupting its spatial weights had little measurable effect at the selected checkpoint. These observations make paired replication and independent tests of channel selection essential before attributing gains to either gate.
+Keeping the prediction grid fixed allowed us to compare three ways of using shallow detail. Spatially gated fusion improved distal-end AP50 over ungated fusion in every pair, while the three-instrument average remained below the baseline. Spatial perturbations had little effect on the selected detectors. For short brushes, most overlapping candidates disappeared at the confidence cutoff. Further work should evaluate score ranking at a fixed false-positive budget alongside localization, especially before using these detections for procedural review.
 
+\clearpage
 {\small
 \bibliographystyle{ieeenat_fullname}
 \bibliography{main}
