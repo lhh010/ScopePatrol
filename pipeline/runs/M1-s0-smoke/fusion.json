@@ -1,0 +1,8 @@
+{
+  "mode": "M1",
+  "seed": 0,
+  "torch": "2.7.0a0+7c8ec84dab.nv25.03",
+  "ultralytics": "8.4.230",
+  "base_sha256": "2ad25a7956f27d6bee82e744dcf83a271da6fb42d677a31e5df7b1eb4c1f0e59",
+  "weights_sha256": "85a76fe86dd8afe384648546b56a7a78580c7cb7b404fc595f97969322d502d5"
+}
