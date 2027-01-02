@@ -1,27 +1,17 @@
 % !TEX root = main.tex
-% ScopePatrol working draft. See README.md for evidence and remaining experiments.
-
-% 数据口径:主表来自各实验 acceptance_report.md(best.pt 在 val 上的结果)。
-
+% Course report using the supplied CVPR 2027 author kit.
 \documentclass[10pt,twocolumn,letterpaper]{article}
-
-% Transfer to the official course template before submission.
-
-\usepackage[margin=0.75in,columnsep=0.25in]{geometry}
-\usepackage{graphicx}
-\usepackage{booktabs}
-\usepackage{multirow}
-\usepackage{xcolor}
-\usepackage{amsmath}
-\usepackage{amssymb}
-\usepackage[pagebackref=false,breaklinks=true,colorlinks=true,citecolor=blue]{hyperref}
+\usepackage{cvpr}
+\input{preamble}
+\definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
+\usepackage[breaklinks,colorlinks,allcolors=cvprblue]{hyperref}
+\def\confName{CVPR}
+\def\confYear{2027}
 
 \title{ScopePatrol: Context-Guided Detail Fusion for\\Small Object Detection in Endoscope Reprocessing}
 
 \author{ScopePatrol Project Group\\Fudan University}
 
-\renewcommand{\labelitemi}{\(\bullet\)}
-\date{}
 \begin{document}
 \maketitle
 
@@ -338,21 +328,8 @@ The P2 comparisons favor syringes at both resolutions, whereas M2 trades syringe
 
 Injecting shallow detail into the existing detection grid allows us to test feature changes without adding prediction sites. In a paired run, the spatially gated detector achieved higher six-class mAP50 but lower mean AP50 across the three target instruments. Disrupting its spatial weights had little measurable effect at the selected checkpoint. These observations make paired replication and independent tests of channel selection essential before attributing gains to either gate.
 
-{\small\bibliographystyle{ieee_fullname}
-\begin{thebibliography}{10}
-\bibitem{se} J. Hu, L. Shen, S. Albanie, G. Sun, and E. Wu. Squeeze-and-Excitation Networks. \href{https://arxiv.org/abs/1709.01507}{arXiv:1709.01507}, 2019 revision.
-\bibitem{cbam} S. Woo, J. Park, J.-Y. Lee, and I. S. Kweon. CBAM: Convolutional Block Attention Module. \href{https://arxiv.org/abs/1807.06521}{arXiv:1807.06521}, 2018.
-\bibitem{cleansight} CleanSight team. Internal report: YOLO optimisation and class-retirement decisions for endoscope reprocessing detection, 2026.
-\bibitem{fpn} T.-Y. Lin, P. Doll\'ar, R. Girshick, K. He, B. Hariharan, and S. Belongie. Feature pyramid networks for object detection. In \emph{CVPR}, 2017.
-\bibitem{tinyface} P. Hu and D. Ramanan. Finding tiny faces. In \emph{CVPR}, 2017.
-\bibitem{sahi} S. Akyon, U. Altinuc, and A. Temizel. Slicing aided hyper inference and fine-tuning for small object detection. In \emph{ICIP}, 2022.
-\bibitem{tal} S. Feng, Z. Lai, X. Li, et al. TOOD: Task-aligned one-stage object detection. In \emph{ICCV}, 2021.
-\bibitem{atss} S. Zhang, C. Chi, Y. Yao, Z. Lei, and S. Z. Li. Bridging the gap between anchor-based and anchor-free detection via adaptive training sample selection. In \emph{CVPR}, 2020.
-\bibitem{co-teaching} B. Han, Q. Yao, X. Yu, G. Niu, M. Sugiyama, I. Tsang, and C. Zhang. Co-teaching: Robust training of deep neural networks with extremely noisy labels. In \emph{NeurIPS}, 2018.
-\bibitem{noisy-label-survey} H. Song, M. Kim, D. Park, Y. Shin, and J.-G. Lee. Learning from noisy labels with deep neural networks: A survey. \emph{IEEE TPAMI}, 2023.
-
-\bibitem{yolo11} G. Jocher and J. Qiu. Ultralytics YOLO11, 2024. \url{https://github.com/ultralytics/ultralytics}.
-
-\end{thebibliography}}
-
+{\small
+\bibliographystyle{ieeenat_fullname}
+\bibliography{main}
+}
 \end{document}
