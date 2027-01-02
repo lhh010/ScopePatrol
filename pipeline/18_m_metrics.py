@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从全量 val 预测复算候选覆盖、同误报召回和固定工作点 F1。
+"""从全量 val 或 test 预测复算候选覆盖、同误报召回和固定工作点 F1。
 
 在 pipeline/ 下运行:
     python 18_m_metrics.py M0-s0 M1-s0 M2-s0 --out runs/M-s0-metrics
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from utils.common import DATASETS, RUNS
+from utils.common import DATASETS, RUNS, SPLIT_SIZES, prediction_dir
 
 NAMES = ["hand", "scope_control_body", "scope_mid_section",
          "syringe", "scope_distal_end", "short_brush"]
@@ -51,7 +51,7 @@ def load_predictions(path, image_names):
     for row in rows:
         name = row.get("file_name") or f"{row['image_id']}.jpg"
         if name not in image_names:
-            raise ValueError(f"预测帧不在验证集: {name}")
+            raise ValueError(f"预测帧不在指定划分: {name}")
         if row["category_id"] not in range(1, len(NAMES) + 1):
             raise ValueError(f"预测类别超出六类范围: {row['category_id']}")
         x, y, w, h = row["bbox"]
@@ -59,14 +59,14 @@ def load_predictions(path, image_names):
     return by_name
 
 
-def load_split(dataset="unified_6cls"):
+def load_split(dataset="unified_6cls", split="val"):
     root = DATASETS / dataset
-    images = sorted((root / "images" / "val").glob("*.jpg"))
+    images = sorted((root / "images" / split).glob("*.jpg"))
     frames = []
     for img in images:
         with Image.open(img) as im:
             width, height = im.size
-        gt = load_gt(root / "labels" / "val" / f"{img.stem}.txt", width, height)
+        gt = load_gt(root / "labels" / split / f"{img.stem}.txt", width, height)
         frames.append((img.name, gt))
     return frames
 
@@ -166,11 +166,12 @@ def f1_at_conf(frames, preds, conf=0.25, thr=0.5):
     return out
 
 
-def evaluate_run(name, frames):
-    pred_path = RUNS / f"{name}_val" / "predictions.json"
+def evaluate_run(name, frames, split="val"):
+    pred_path = prediction_dir(RUNS, name, split) / "predictions.json"
     preds = load_predictions(pred_path, {image for image, _ in frames})
     budget = len(frames) // 100
     return {
+        "split": split,
         "predictions": str(pred_path),
         "frames": len(frames),
         "fp_budget": budget,
@@ -184,8 +185,9 @@ def _pct(hit, total):
     return "—" if not total else f"{hit}/{total} ({hit / total:.3f})"
 
 
-def write_report(path, results):
-    lines = ["# M 系列机制指标", "",
+def write_report(path, results, split="val"):
+    lines = [f"# M 系列机制指标 · {split}", "",
+             f"{SPLIT_SIZES[split]} 帧，单类误报预算 {SPLIT_SIZES[split] // 100}。扫描所得分数下限仅供描述，勿用于调参。", "",
              "覆盖允许一个预测对应多个同类标注，不是正式召回。",
              "同误报召回按同类一对一匹配，每 100 帧最多 1 个误报，同分整组纳入。",
              "F1 使用 conf≥0.25、IoU≥0.5。", ""]
@@ -221,15 +223,19 @@ def write_report(path, results):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("groups", nargs="+")
+    parser.add_argument("--split", choices=["val", "test"], default="val")
     parser.add_argument("--out", type=Path, required=True, help="指定输出目录，避免不同种子覆盖同一份报告")
     args = parser.parse_args()
-    frames = load_split()
-    if len(frames) != 5173:
-        raise SystemExit(f"val 帧数不是 5173: {len(frames)}")
-    results = {name: evaluate_run(name, frames) for name in args.groups}
+    if args.split == "test" and any((args.out / f).exists() for f in ("metrics.json", "report.md")):
+        parser.error("test 输出已存在，请使用独立的 --out 目录")
+    frames = load_split(split=args.split)
+    expected = SPLIT_SIZES[args.split]
+    if len(frames) != expected:
+        raise SystemExit(f"{args.split} 帧数不是 {expected}: {len(frames)}")
+    results = {name: evaluate_run(name, frames, args.split) for name in args.groups}
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-    write_report(args.out / "report.md", results)
+    write_report(args.out / "report.md", results, args.split)
     print(args.out / "report.md")
 
 

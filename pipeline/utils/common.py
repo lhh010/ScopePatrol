@@ -39,3 +39,17 @@ def install_dataset_path_fix() -> None:
     for mod in list(sys.modules.values()):
         if mod is not None and getattr(mod, "check_det_dataset", None) is orig:
             mod.check_det_dataset = check_det_dataset
+
+
+SPLIT_SIZES = {"val": 5173, "test": 6786}
+
+
+def prediction_dir(runs, name, split):
+    """Keep final evaluations separate from training and validation artifacts."""
+    if not name or Path(name).name != name or name in {".", ".."} or "\\" in name:
+        raise ValueError(f"Invalid run name: {name}")
+    if split == "test":
+        return runs / "final_test" / name
+    if split == "val":
+        return runs / f"{name}_val"
+    raise ValueError(f"Unsupported split: {split}")

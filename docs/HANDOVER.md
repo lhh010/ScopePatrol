@@ -9,13 +9,14 @@
 
 ## M0–M3 单卡实验交接
 
-**截止前安排**　M0–M2 的 seed 0、1、2 已完成，不要再重复启动。剩余 GPU 优先级：M3 单轮检查 → M3 seed 0 与通道干预 → 视机时补 M3 seed 1、2。1 月 3 日锁定方案，1 月 4 日预留给最终评估、论文和归档。若时间不足，保留已有三种子配对和机制诊断，暂缓新增模型、数据增强和密集滑窗。
+**截止前安排**　M0–M2 三种子的训练和 val 已完成。优先保留 10 组最终 test 推理机时，按第 1 节准备环境后直接执行下方「最终 Test 跑批」。M3 若来不及完成 val，先锁定 P0 方案。
 
 **三种子结果已归档，不要重复启动。** [结果与判断标准](post-presentation-experiments.md)记录了 M0/M1/M2 的配对统计。M2 最佳权重都来自前两轮；best 的空间干预在报告精度下最多改变六类 mAP50 0.001。三组均未达业务验收线，但训练、验证和离线复算均已正常结束。
 
 | 优先级 | 任务 | 状态 / 操作 |
 |---|---|---|
-| P0 | M0/M1/M2 三种子配对 | ✅ 已完成，结果见注册表与论文交接 |
+| P0 | 最终 test，M0–M2 三种子及 B0 | 待跑，见下方命令 |
+| P0 | M0/M1/M2 三种子配对（val） | ✅ 已完成，结果见注册表与论文交接 |
 | P0 | M2 last、α=0、mean、flip 诊断 | ✅ 已完成，不参与选模 |
 | P0 | 候选覆盖、同误报召回、固定阈值 F1 | ✅ 已完成，报告在 runs/M-s*-metrics |
 | P1 | M3 单轮检查、seed 0 与两次通道干预 | 待 GPU，第 3a 节，复用同 seed 的 M2 |
@@ -40,7 +41,79 @@ cat ../cleansight-yolo/unified_6cls/data.yaml
 python -m unittest discover -s tests -v
 ```
 
-核对 unified_6cls 六类顺序与数据版本，train 23,196 帧、val 5,173 帧。只用 train 和 val。三组用同一环境、同一张卡和同一份权重。以下命令使用默认 patience 20，单卡运行，不加 `--model` 或 `--noise-aware`。
+核对 unified_6cls 六类顺序与数据版本，train 23,196 帧、val 5,173 帧。训练与选模只用 train 和 val。三组用同一环境、同一张卡和同一份权重。以下命令使用默认 patience 20，单卡运行，不加 `--model` 或 `--noise-aware`。
+
+### 最终 Test 跑批
+
+**P0 待跑，先冻结方案。** 用 val 选好的 best.pt 做推理，禁止按 test 改阈值、挑种子、调参或换权重。M0–M2 的三种子实验和补充干预均只用 val。B0 历史上已用 test 做过跨机位分析，论文中需披露。此次不重训，不跑 last、mean、flip 或 alpha0。若计划加入 M3，先完成 val 选模并锁定参评名单，再查看任何 test 结果。
+
+| 顺序 | 评估范围 | 用途 |
+|---|---|---|
+| P0 | M0、M1、M2 × seed 0/1/2，共 9 组 | 论文主表，按相同 seed 比较 |
+| P0 | B0，共 1 组 | 同协议的历史参考，不混入三种子统计 |
+| P1 | B0-b4-s0、E1 | 同 batch 的 P2 对照 |
+| P1 | 已冻结的 M3 | 仅与同 seed 的 M2 比，单次结果单列 |
+| P2 | 其他预先选定的历史实验 | 机时不足可省略，机位分析复用预测 |
+
+按第 1 节准备环境后，在 GPU 机的 `pipeline/` 下用同一 Bash 会话执行以下命令。Git 没有权重和全量预测，先从原训练机收齐各组的 `runs/<组名>/weights/best.pt`，保留 args.yaml 和 fusion.json。若分机运行，每台只执行持有的组，再集中汇总。test 统一读取本机 `../cleansight-yolo/unified_6cls/data.yaml`，不会沿用训练机绝对路径。核对 path 和六类顺序，确认 test 指向 images/test。
+
+```bash
+set -euo pipefail
+python 02_validate.py --help | grep -F -- '--split'
+python 18_m_metrics.py --help | grep -F -- '--split'
+python -c 'import torch, faster_coco_eval, ultralytics; assert torch.cuda.is_available(); print(torch.__version__, ultralytics.__version__, torch.cuda.get_device_name(0))'
+cat ../cleansight-yolo/unified_6cls/data.yaml
+final=runs/final_test
+mkdir -p "$final"
+run_final() {
+    local g=$1 rc=0 file
+    local dest="$final/$g"
+    test -s "runs/$g/weights/best.pt" || { echo "Missing best.pt: $g"; return 1; }
+    if [[ -e "$dest" ]]; then echo "Check existing output: $dest"; return 1; fi
+    git rev-parse HEAD > "$final/$g.source.log"
+    sha256sum "runs/$g/weights/best.pt" >> "$final/$g.source.log"
+    python 02_validate.py "$g" --split test --ckpt best --batch 1 --workers 4 \
+        > "$final/$g.eval.log" 2>&1 || rc=$?
+    tail -n 15 "$final/$g.eval.log"
+    if (( rc != 0 && rc != 2 )); then return "$rc"; fi
+    for file in acceptance_report.md metrics.json predictions.json; do
+        test -s "$dest/$file" || { echo "Missing $dest/$file"; return 1; }
+    done
+    if (( rc == 2 )); then grep -Fq '未通过验收' "$final/$g.eval.log" || return 1; fi
+}
+# P0，按 seed 完成配对。中断后只补缺失组，已完成的不要重跑。
+for seed in 0 1 2; do
+    for mode in M0 M1 M2; do run_final "$mode-s$seed"; done
+done
+run_final B0
+```
+
+**离线复算 P0**。将相应的 `runs/final_test/<组名>/`（含 predictions.json）汇集到同一台机器后执行。仅需 CPU。每个 --out 使用新目录，不能指向单模型目录或已有 val 报告。若仅离线步骤失败，保留预测并换一个空目录复算。
+
+```bash
+set -euo pipefail
+for seed in 0 1 2; do
+    python 18_m_metrics.py "M0-s$seed" "M1-s$seed" "M2-s$seed" \
+        --split test --out "runs/final_test/summary-s$seed"
+done
+python 18_m_metrics.py B0 --split test --out runs/final_test/summary-B0
+```
+
+**P1 可选**。复用上面的 run_final，只有方案中预先纳入对应模型时才执行。M3 的示例假定 seed 0 已完成正式训练。
+
+```bash
+run_final B0-b4-s0
+run_final E1
+python 18_m_metrics.py B0-b4-s0 E1 --split test --out runs/final_test/summary-P2
+# run_final M3-s0
+# python 18_m_metrics.py M2-s0 M3-s0 --split test --out runs/final_test/summary-M3-s0
+```
+
+**收数与异常处理**
+
+- 02 默认 val，test 必须显式指定组名。退出 2 只有在日志明确为未通过验收且三项产物完整时才可继续。其他错误先查日志、路径、数据和显存。残缺目录先另存排查，勿覆盖。固定 640 输入的上述模型保持相同评估环境与 batch。
+- 核对每组 6,786 帧、六类顺序、AP_small 非空。18 汇总目录含 report.md 和 metrics.json。固定 F1 用 conf≥0.25、IoU≥0.50；单类每百帧一个误报的预算为 67。扫描所得召回只作曲线描述，不将 test 分数下限作为部署阈值。候选覆盖允许重复匹配。
+- 给论文主笔提交各组验收 Markdown 和离线报告。保留原始 JSON、日志、权重哈希供核查，大文件不要提交 Git。用未四舍五入的 metrics.json 统计六类 mAP50、mAP50–95、AP_small、逐类 AP50、宏 F1。每个 seed 先算注射器、内镜头端、短毛刷 AP50 的算术平均，再报三种子均值和样本标准差，以及同 seed 的 M1−M0、M2−M1 和 M2−M0。val 和 test 分表呈现。
 
 ### 2　加载训练和验证函数
 
@@ -398,7 +471,7 @@ python 06_visualize.py runs/B0-b4-s0_val/predictions.json unified_6cls --split v
 
 ### 最终评估与交付
 
-- **一次最终测试。** 验证集锁定模型与阈值后保存整套测试预测。02_validate 目前固定 val，先提供独立 test 入口和输出目录。使用同一批预测做最终机位分析及 A5 暗光、水面反光、快速模糊子集评估，注明帧数、视频数、实例数和缺失标签。B0 已有探索性机位统计，不能说所有模型的最终测试都已完成。ec_tags 仅用于测试分组，不回流训练。若模型与缓存完全相同则复用。
+- **一次最终测试。** 验证集锁定模型与阈值后保存整套测试预测。按上方「最终 Test 跑批」使用 --split test，保存到 runs/final_test。使用同一批预测做最终机位分析及 A5 暗光、水面反光、快速模糊子集评估，注明帧数、视频数、实例数和缺失标签。B0 已有探索性机位统计，不能说所有模型的最终测试都已完成。ec_tags 仅用于测试分组，不回流训练。若模型与缓存完全相同则复用。
 - **提交内容。** 每组独立目录保存命令、代码版本、数据清单、环境、权重来源、seed、batch、实际轮数、评测报告及预测位置。训练附 args.yaml 和 results.csv。统一设备、预热、输入与 batch 记录峰值显存、每帧总耗时及纯推理耗时。每项完成后同步注册表和 PPT，明确预查或全量。模型更换如 RT-DETR 属远期候选，当前未排入必做训练。
 
 ## 7.5 Git 历史注意事项(2026-12-15 决策)
