@@ -71,7 +71,7 @@ def evaluate(group, thr, batch=None, gate="normal", workers=None, ckpt="best",
         fusion.intervention = gate
     if alpha0:
         if fusion is None:
-            raise ValueError("--alpha0 requires an M1 or M2 checkpoint")
+            raise ValueError("--alpha0 requires an M1, M2 or M3 checkpoint")
         fusion.alpha.data.zero_()
     n_params = int(sum(p.numel() for p in model.model.parameters()))
     validator = None
@@ -160,7 +160,7 @@ def write_report(group, overall, per_class, passed, reasons, thr):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="验证训练产出的 best.pt")
+    parser = argparse.ArgumentParser(description="验证训练产出的检查点")
     parser.add_argument("groups", nargs="*", help="实验目录名称")
     parser.add_argument("--batch", type=int, help="只覆盖验证的批量大小")
     parser.add_argument("--gate", choices=["normal", "mean", "flip", "channel-mean", "channel-off"], default="normal")
